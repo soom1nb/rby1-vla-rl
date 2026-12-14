@@ -8,7 +8,11 @@ from ..executor.kinematics import finite
 
 
 class Rejected(ValueError):
-    pass
+    """A limit or the operator stopped the attempt. After a command, record F8 (reward 0)."""
+
+
+class SystemFault(Rejected):
+    """Stale data, timeout or lost watchdog. Discard the attempt as invalid (x)."""
 
 
 @dataclass(frozen=True)
@@ -27,6 +31,9 @@ class Limits:
     margin: float
     max_age: float
     max_pause: float
+    # Allowed EE target depth beyond the measured seated depth (m). Position
+    # mode demos can command past the seat, so set it from pilot logs.
+    over_insertion: float
 
     def __post_init__(self):
         for name in ("torque", "current", "tracking", "step"):
@@ -37,7 +44,14 @@ class Limits:
                 raise ValueError("Invalid work envelope")
         if not all(
             0 < v < np.inf
-            for v in (self.port_speed, self.slow_radius, self.margin, self.max_age, self.max_pause)
+            for v in (
+                self.port_speed,
+                self.slow_radius,
+                self.margin,
+                self.max_age,
+                self.max_pause,
+                self.over_insertion,
+            )
         ):
             raise ValueError("Invalid safety limits")
 
@@ -51,7 +65,7 @@ def check(model, port, obs, previous, proposed, limits, *, age, pause):
     if obs.deadman is not True:
         raise Rejected("deadman")
     if not 0 <= age < limits.max_age or not 0 <= pause < limits.max_pause:
-        raise Rejected("stale observation or policy timeout")
+        raise SystemFault("stale observation or policy timeout")
     q = finite(obs.q, (26,))
     a, prev = finite(proposed, (16,)), finite(previous, (16,))
     if np.any((a[14:] < 0) | (a[14:] > 1)):
@@ -77,7 +91,7 @@ def check(model, port, obs, previous, proposed, limits, *, age, pause):
         if (
             np.any(xyz < limits.left_min)
             or np.any(xyz > limits.left_max)
-            or xyz[2] > port.depth + 0.002
+            or xyz[2] > port.depth + limits.over_insertion
             or np.any(right < limits.right_min)
             or np.any(right > limits.right_max)
         ):

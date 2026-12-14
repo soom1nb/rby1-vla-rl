@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from itertools import chain
 from math import isfinite
 
@@ -14,6 +14,9 @@ from torch.nn import functional as F
 from .replay import OBS_SHAPES, Episode, check_rotation, finite_array
 
 LEFT = slice(7, 14)
+# Pose-error z-score floors: 1 mm on port XYZ, 0.01 rad on the rotation vector.
+# Raw metres (~1e-3) would be invisible next to O(1) image and joint features.
+POSE_STD_FLOOR = (0.001,) * 3 + (0.01,) * 3
 
 
 @dataclass(frozen=True)
@@ -58,17 +61,20 @@ class LearnerConfig:
 
 @dataclass(frozen=True)
 class Statistics:
-    """Frozen state z-scores and shared command ranges from successful demos."""
+    """Frozen state and pose z-scores and shared command ranges from successful demos."""
 
     state_mean: tuple[float, ...] = (0.0,) * 16
     state_std: tuple[float, ...] = (1.0,) * 16
     action_center: tuple[float, ...] = (0.0,) * 16
     action_half_range: tuple[float, ...] = (1.0,) * 16
+    pose_mean: tuple[float, ...] = (0.0,) * 6
+    pose_std: tuple[float, ...] = (1.0,) * 6
 
     def __post_init__(self):
-        for name in ("state_mean", "state_std", "action_center", "action_half_range"):
-            arr = finite_array(getattr(self, name), (16,), name)
-            if name in ("state_std", "action_half_range") and (arr <= 0).any():
+        for f in fields(self):
+            name = f.name
+            arr = finite_array(getattr(self, name), (6,) if name.startswith("pose") else (16,), name)
+            if name in ("state_std", "action_half_range", "pose_std") and (arr <= 0).any():
                 raise ValueError(f"{name} must be positive")
             object.__setattr__(self, name, tuple(arr.tolist()))
 
@@ -76,21 +82,30 @@ class Statistics:
     def fit(cls, demos: Iterable[Episode]) -> "Statistics":
         # Accumulate only vectors, never camera sequences. Base and commanded
         # angles must share units and scaling in both supervised and RL data.
-        states, actions = [], []
+        states, actions, poses = [], [], []
         setups = set()
         for ep in demos:
             if not ep.reward[-1]:
                 raise ValueError("Normalization requires successful demonstrations")
             setups.add((ep.checkpoint_id, ep.calibration_id))
             states.append(ep.state[:-1])
+            poses.append(ep.pose_error[:-1])
             actions.extend((ep.action, ep.base[:-1]))
         if len(setups) != 1:
             raise ValueError("Expected demonstrations from a single checkpoint and calibration")
         s = np.concatenate(states).astype(np.float64)
         a = np.concatenate(actions).astype(np.float64)
+        p = np.concatenate(poses).astype(np.float64)
         low, high = a.min(0), a.max(0)
         # Range and std floors keep stationary channels (e.g. grippers) finite.
-        return cls(s.mean(0), s.std(0).clip(min=0.1), (high + low) / 2, ((high - low) / 2).clip(min=0.05))
+        return cls(
+            s.mean(0),
+            s.std(0).clip(min=0.1),
+            (high + low) / 2,
+            ((high - low) / 2).clip(min=0.05),
+            p.mean(0),
+            np.maximum(p.std(0), POSE_STD_FLOOR),
+        )
 
 
 def _compose(
@@ -170,15 +185,26 @@ def _mlp(inputs: int, hidden: int, outputs: int) -> nn.Sequential:
 
 
 class _Critics(nn.Module):
+    """Shared trunk, then every head also sees proprio and action directly.
+
+    Same layout as ResFiT's SpatialEmbQEnsemble (heads get cat(trunk, prop,
+    action)). Without the skip, a millimetre residual only reaches the heads
+    through a LayerNorm bottleneck dominated by image features.
+    """
+
     def __init__(self, inputs: int, cfg: LearnerConfig):
         super().__init__()
+        # features[:, skip:] holds state, pose error and base command.
+        self.skip = cfg.embed_dim
         self.trunk = nn.Sequential(
             nn.Linear(inputs + 7, cfg.embed_dim), nn.LayerNorm(cfg.embed_dim), nn.SiLU()
         )
-        self.heads = nn.ModuleList(_mlp(cfg.embed_dim, cfg.hidden_dim, 1) for _ in range(cfg.ensemble_size))
+        width = cfg.embed_dim + inputs - self.skip + 7
+        self.heads = nn.ModuleList(_mlp(width, cfg.hidden_dim, 1) for _ in range(cfg.ensemble_size))
 
     def forward(self, features: Tensor, left_command: Tensor, indices=None) -> Tensor:
-        h = self.trunk(torch.cat([features, left_command], dim=-1))
+        z = torch.cat([features, left_command], dim=-1)
+        h = torch.cat([self.trunk(z), z[:, self.skip :]], dim=-1)
         if indices is None:
             indices = range(len(self.heads))
         return torch.stack([self.heads[i](h).squeeze(-1) for i in indices])
@@ -199,7 +225,7 @@ class Learner:
         self.updates = self.warmup_updates = 0
         self._set_stats(stats if stats is not None else Statistics())
         self._scale = torch.tensor(config.action_scale, dtype=torch.float32, device=self.device)
-        # Wrist embedding + standardized state + pose error (metres, radians)
+        # Wrist embedding + standardized state + standardized pose error
         # + the frozen policy's current absolute command, normalized.
         inputs = config.embed_dim + 16 + 6 + 16
         self.encoder = _Vision(config.embed_dim).to(self.device)
@@ -244,6 +270,7 @@ class Learner:
         pixels = torch.as_tensor(np.require(images, requirements=["C", "W"]), device=self.device)
         encoder = self.target_encoder if target else self.encoder
         normalized = (state - self._norm["state_mean"]) / self._norm["state_std"]
+        pose = (pose - self._norm["pose_mean"]) / self._norm["pose_std"]
         return torch.cat([encoder(pixels, augment), normalized, pose, self._normalize_action(base)], dim=1)
 
     @torch.inference_mode()
@@ -387,6 +414,9 @@ class Learner:
     def load_state_dict(self, data: dict) -> None:
         if data["config"] != asdict(self.config):
             raise ValueError("Learner config differs from checkpoint")
+        if set(data["stats"]) != {f.name for f in fields(Statistics)}:
+            # Never fall back to identity pose scaling for an older checkpoint.
+            raise ValueError("Checkpoint normalization format differs. Retrain from the demos")
         self._set_stats(Statistics(**data["stats"]))
         for key in self._checkpoint_keys:
             getattr(self, key).load_state_dict(data[key])

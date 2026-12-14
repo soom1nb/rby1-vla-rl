@@ -7,7 +7,7 @@ from typing import Protocol
 import numpy as np
 
 from ..rl.replay import Episode
-from ..safety.checks import Rejected, check
+from ..safety.checks import Rejected, SystemFault, check
 from .kinematics import finite
 from .pi05_client import CAMERAS, PREFIX, Pi05, rgb, wrist
 from .stage_detector import Rule, StageDetector
@@ -93,12 +93,16 @@ def collect(
         nonlocal stamp
         _validate(sample, model)
         if not np.isfinite(sample.timestamp) or sample.timestamp <= stamp:
-            raise Rejected("duplicate or reordered observation")
+            raise SystemFault("duplicate or reordered observation")
         stamp = sample.timestamp
         check(model, port, sample, previous, sent, limits, age=time.monotonic() - stamp, pause=0.0)
         if real and env.watchdog_active() is not True:
-            raise Rejected("watchdog unavailable")
+            raise SystemFault("watchdog unavailable")
 
+    # docs/08 §2: a limit stop after the first command is an F8 failure with
+    # reward 0. Dropping it would hide exactly the residuals that push too hard.
+    # System faults and rejections before any command still raise.
+    outcome = ""
     try:
         for _ in range(rule.n_on):
             obs = env.observe()
@@ -113,14 +117,22 @@ def collect(
                 raise RuntimeError("Do not change actor during an episode")
             base = policy.action(obs.state, obs.images)
             if policy.latency >= limits.max_pause:
-                raise Rejected("policy timeout")
-            if time.monotonic() - obs.timestamp >= limits.max_age:
-                # Chunk inference may take several control cycles. Re-read
-                # measurements before computing the residual or checking limits.
-                obs = env.observe()
-                feedback(obs, previous, previous)
-                if not gate.update(obs.state, port.error(model.fk(obs.q))[:3]):
-                    raise Rejected("alignment lost during policy inference")
+                raise SystemFault("policy timeout")
+            try:
+                if time.monotonic() - obs.timestamp >= limits.max_age:
+                    # Chunk inference may take several control cycles. Re-read
+                    # measurements before computing the residual or checking limits.
+                    obs = env.observe()
+                    feedback(obs, previous, previous)
+                    if not gate.update(obs.state, port.error(model.fk(obs.q))[:3]):
+                        raise Rejected("alignment lost during policy inference")
+            except SystemFault:
+                raise
+            except Rejected:
+                if not applied:
+                    raise
+                outcome = gate.failure or "F8"
+                break
             row = (
                 np.array(obs.state, copy=True),
                 base,
@@ -138,18 +150,26 @@ def collect(
                 or np.max(np.abs(proposal[7:14] - base[7:14])) > learner.config.clip_q + 1e-6
             ):
                 raise Rejected("invalid residual")
-            check(
-                model,
-                port,
-                obs,
-                previous,
-                proposal,
-                limits,
-                age=time.monotonic() - obs.timestamp,
-                pause=policy.latency,
-            )
+            try:
+                check(
+                    model,
+                    port,
+                    obs,
+                    previous,
+                    proposal,
+                    limits,
+                    age=time.monotonic() - obs.timestamp,
+                    pause=policy.latency,
+                )
+            except SystemFault:
+                raise
+            except Rejected:
+                if not applied:
+                    raise
+                outcome = "F8"
+                break
             if real and env.watchdog_active() is not True:
-                raise Rejected("watchdog unavailable")
+                raise SystemFault("watchdog unavailable")
             final, obs, outcome = env.step(proposal.copy())
             last, previous = previous, finite(final, (16,)).copy()
             rows.append(row)
@@ -162,6 +182,8 @@ def collect(
             try:
                 feedback(obs, last, previous)
                 check(model, port, obs, previous, previous, limits, age=time.monotonic() - stamp, pause=0.0)
+            except SystemFault:
+                raise
             except Rejected:
                 # A terminal overload always overrides an operator success label.
                 if stamp != obs.timestamp or not 0 <= time.monotonic() - stamp < limits.max_age:
