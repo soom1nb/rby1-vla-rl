@@ -1,0 +1,6 @@
+2026-12-14  Integrated project sources
+Base sources                              42bf98e0a18c3a86d99f79fe0a9b8912d0fa7625
+rby1-openpi                               81fafb6a6db8d4adca46e24860cbcbee5f27ca80
+third_party/lerobot                       2774d9bddcbbda50e697e162e89e7eaada8d7105
+third_party/lerobot_conversion            6b74d7f554de19f5ca6cceaf5ce7508e4cdab2a2
+third_party/residual-offpolicy-rl         66262b06a0caf159fb001504949b7b48ccda5f64

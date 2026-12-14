@@ -1,0 +1,259 @@
+"""Offline synthetic fixtures. No camera, LeRobot import or model download."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import av
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from rby1_resfit.data.qa_episodes import (
+    CAMERAS,
+    JOINTS,
+    review_episodes,
+    select_episodes,
+    validate_episode,
+)
+from rby1_resfit.data.stage_recorder import STATE_FIELDS
+from third_party.lerobot_conversion.convert_v3_to_v2 import convert_dataset
+
+TASK = "pick up the connector, hand it over to the other hand, and insert it into the port"
+PILOT = "local/rby1_connector_pilot"
+PRODUCTION = "local/rby1_connector_insertion"
+
+
+def make_source(root: Path, n: int = 5) -> Path:
+    """Four synthetic episodes in a shared shard. Only IDs 1 and 3 should pass."""
+    folder = root.with_name(root.name + "_resfit_meta")
+    for p in ("episodes", "torque"):
+        (folder / p).mkdir(parents=True)
+    for p in ("data/chunk-000", "meta/episodes/chunk-000"):
+        (root / p).mkdir(parents=True)
+    features = {
+        k: {"shape": [16], "dtype": "float32", "names": JOINTS} for k in ("action", "observation.state")
+    }
+    for key in CAMERAS:
+        h, w = (16, 24) if key.endswith("front") else (24, 16)
+        features[key] = {
+            "shape": [h, w, 3],
+            "dtype": "video",
+            "info": {"video.fps": 30},
+        }
+        src = root / f"videos/{key}/chunk-000/file-000.mp4"
+        src.parent.mkdir(parents=True)
+        with av.open(str(src), "w") as enc:
+            stream = enc.add_stream("libx264", rate=30)
+            stream.height, stream.width, stream.pix_fmt = h, w, "yuv420p"
+            stream.options = {"crf": "0", "g": "128", "sc_threshold": "0"}
+            for i in range(n * 4):
+                frame = np.full((h, w, 3), 20 + (i // n) * 55, dtype="uint8")
+                enc.mux(stream.encode(av.VideoFrame.from_ndarray(frame, format="rgb24")))
+            enc.mux(stream.encode())
+    info = {
+        "codebase_version": "v3.0",
+        "fps": 30,
+        "robot_type": "rby1",
+        "features": features,
+        "total_episodes": 4,
+        "total_frames": n * 4,
+        "total_tasks": 1,
+        "chunks_size": 1000,
+    }
+    (root / "meta/info.json").write_text(json.dumps(info))
+    frames, records = [], []
+    for i in range(4):
+        rec = {
+            "episode_index": i,
+            "length": n,
+            "dataset_from_index": n * i,
+            "dataset_to_index": n * (i + 1),
+            "data/chunk_index": 0,
+            "data/file_index": 0,
+            "tasks": [TASK],
+        }
+        for key in CAMERAS:
+            prefix = f"videos/{key}/"
+            rec[prefix + "chunk_index"] = rec[prefix + "file_index"] = 0
+            rec[prefix + "from_timestamp"] = i * n / 30
+            rec[prefix + "to_timestamp"] = (i + 1) * n / 30
+            for k in ("min", "max", "mean", "std"):
+                value = 0 if k == "std" else (20 + i * 55) / 255
+                rec[f"stats/{key}/{k}"] = [[[value]]] * 3
+            rec[f"stats/{key}/count"] = [n]
+        records.append(rec)
+        for t in range(n):
+            frames.append(
+                {
+                    "episode_index": i,
+                    "frame_index": t,
+                    "task_index": 0,
+                    "index": n * i + t,
+                    "timestamp": t / 30,
+                    "observation.state": [float(i)] * 16,
+                    "action": [float(i)] * 16,
+                }
+            )
+        outcome = "failure" if i == 0 else "success"
+        meta = {
+            "episode_index": i,
+            "success": i != 0,
+            "outcome": outcome,
+            "mock": i == 2,
+            "insert_hand": "left",
+            "keys": [{"key": "1"}],
+            "demo_type": "full",
+            "num_frames": n,
+            "fps": 30,
+            "align_start_frame": 1,
+            "robot_model": "m",
+            "robot_version": "1.2",
+            "task": TASK,
+            "repo_id": PILOT,
+            "torque_file": f"torque/episode_{i:06d}.npz",
+        }
+        (folder / f"episodes/episode_{i:06d}.json").write_text(json.dumps(meta))
+        dt = np.arange(n) / 30
+        samples = {k: np.zeros((n, 26)) for k in STATE_FIELDS}
+        samples["position"][:, 10:24] = i
+        np.savez(
+            folder / meta["torque_file"],
+            **samples,
+            frame_index=np.arange(n),
+            obs_count=np.arange(n) + 1,
+            obs_wall_time=dt,
+            state_time=dt,
+            add_frame_wall_time=dt,
+            dataset_timestamp=dt,
+            right_arm_idx=np.arange(10, 17),
+            left_arm_idx=np.arange(17, 24),
+        )
+    # The 4.x Hugging Face schema metadata includes the "List" feature that
+    # OpenPI's pinned datasets 3.6.0 cannot parse. The Arrow data still works.
+    schema = {b"huggingface": b'{"info":{"features":{"action":{"_type":"List"}}}}'}
+    data = pa.Table.from_pylist(frames).replace_schema_metadata(schema)
+    pq.write_table(data, root / "data/chunk-000/file-000.parquet")
+    pq.write_table(pa.Table.from_pylist(records), root / "meta/episodes/chunk-000/file-000.parquet")
+    return folder
+
+
+def _hashes(root):
+    return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob("*") if p.is_file()}
+
+
+class TestFilter(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.raw = self.home / "raw"
+        self.out = self.home / (PILOT + "_v21")
+        self.sidecar = make_source(self.raw)
+
+    def test_explicit_success_only(self):
+        episodes = select_episodes(self.raw)
+        self.assertEqual([m["episode_index"] for m in episodes], [1, 3])
+        for change in (
+            {"mock": None},
+            {"outcome": None},
+            {"outcome": "timeout"},
+            {"outcome": "aborted"},
+            {"outcome": "unreviewed"},
+            {"success": 1},
+            {"insert_hand": "right"},
+            {"keys": [{"key": "q"}]},
+            {"align_start_frame": 4},
+            {"align_start_frame": False},
+            {"robot_version": "unknown"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_episode(dict(episodes[0], **change))
+
+    def test_corrupt_or_swapped_telemetry(self):
+        first = self.sidecar / "torque/episode_000001.npz"
+        last = self.sidecar / "torque/episode_000003.npz"
+        first.write_bytes(last.read_bytes())
+        last.write_bytes(b"oops")
+        self.assertEqual(review_episodes(self.raw).approved, [])
+        with self.assertRaises(ValueError):
+            convert_dataset(self.raw, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_non_destructive_conversion(self):
+        for path in (
+            self.home / PRODUCTION,
+            self.home / (PRODUCTION + "_v3.0"),
+            self.home / "assets",
+            self.home / "raw_v3.0",
+        ):
+            path.mkdir(parents=True)
+            (path / "sentinel").write_text("must survive")
+        before = _hashes(self.home)
+        report = convert_dataset(self.raw, self.out)
+        self.assertEqual(
+            before,
+            {p: v for p, v in _hashes(self.home).items() if not p.is_relative_to(self.out)},
+        )
+        self.assertEqual(report["accepted_ids"], [1, 3])
+        info = json.loads((self.out / "meta/info.json").read_text())
+        self.assertEqual(
+            (info["total_frames"], info["total_videos"], info["splits"]),
+            (10, 6, {"train": "0:2"}),
+        )
+        stats = json.loads((self.out / "meta/stats.json").read_text())
+        self.assertEqual(stats["action"]["mean"], [2.0] * 16)
+        self.assertEqual(stats["action"]["std"], [1.0] * 16)
+        self.assertEqual(stats["index"]["max"], [9])
+        self.assertEqual(stats["episode_index"]["max"], [1])
+        for i, original in enumerate((1, 3)):
+            frames = pq.read_table(self.out / f"data/chunk-000/episode_{i:06d}.parquet")
+            self.assertNotIn(b"huggingface", frames.schema.metadata or {})
+            self.assertEqual(frames["episode_index"].to_pylist(), [i] * 5)
+            self.assertEqual(frames["index"].to_pylist(), list(range(i * 5, i * 5 + 5)))
+            self.assertEqual(frames["action"].to_pylist(), [[original] * 16] * 5)
+            for key in CAMERAS:
+                with av.open(str(self.out / f"videos/chunk-000/{key}/episode_{i:06d}.mp4")) as dec:
+                    pixels = [f.to_ndarray(format="rgb24").mean() for f in dec.decode(video=0)]
+                self.assertEqual(len(pixels), 5)
+                np.testing.assert_allclose(pixels, 20 + original * 55, atol=3)
+        with self.assertRaises(FileExistsError):
+            convert_dataset(self.raw, self.out)
+
+    def test_guards_and_incomplete_video(self):
+        for path in (
+            self.raw / PILOT,
+            self.home / (PRODUCTION + "_v21"),
+            self.sidecar / PILOT,
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                convert_dataset(self.raw, path)
+        self.out.parent.mkdir(exist_ok=True)
+        self.out.symlink_to(self.home / "missing")
+        with self.assertRaises(FileExistsError):
+            convert_dataset(self.raw, self.out)
+        (self.raw / "videos/observation.images.right/chunk-000/file-000.mp4").write_bytes(b"truncated")
+        target = self.home / "another" / (PILOT + "_v21")
+        with self.assertRaises((ValueError, OSError)):
+            convert_dataset(self.raw, target)
+        self.assertFalse(target.exists())
+
+    def test_openpi_guard(self):
+        path = Path(__file__).resolve().parents[2] / "rby1-openpi/src/openpi/training/connector_dataset.py"
+        spec = importlib.util.spec_from_file_location("connector_dataset", path)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        convert_dataset(self.raw, self.out)
+        with patch.dict("os.environ", HF_LEROBOT_HOME=str(self.home)):
+            self.assertEqual(guard.verify_dataset(PILOT + "_v21"), 10)
+            with self.assertRaises(FileNotFoundError):
+                guard.verify_dataset(PRODUCTION + "_v21")
+            (self.out / "data/chunk-000/episode_000001.parquet").write_bytes(b"tamper")
+            with self.assertRaises(ValueError):
+                guard.verify_dataset(PILOT + "_v21")
