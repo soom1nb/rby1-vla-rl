@@ -306,6 +306,8 @@
 |---|---|---|---|---|
 | 2026-12-14 | `rby1-openpi` / `src/openpi/training/config.py` | +61줄, 삭제 0. `pi05_rby1_sample` 뒤(:649~709)에 `TrainConfig` 2개를 추가했다. ① `pi05_rby1_connector`: sample 복제, `repo_id="local/rby1_connector_insertion"` ② `pi05_rby1_connector_lora`: `gemma_2b_lora`/`gemma_300m_lora`, `get_freeze_filter()`, `ema_decay=None`. `git diff --stat`: 1 file, 61 insertions | 새 데이터셋용 config. openpi에는 `_CONFIGS` 목록에 추가하는 것 말고 등록 방법이 없다(ADR-005) | 사용자(Step B 승인 1) |
 
-- 통합 변경(2026-12-14). 위 표는 초기 설정 추가 시점의 기록이다. 현재 `rby1-openpi`의 `config.py`에는 파일럿과 본 학습 전용 설정이 각각 전체 FT 및 LoRA로 등록돼 있다. 학습용 ID는 `local/rby1_connector_pilot_v21`과 `local/rby1_connector_insertion_v21`이다. `connector_dataset.py`, `data_loader.py`, `scripts/compute_norm_stats.py`가 선정 목록과 학습 통계를 연결한다.
+| 2026-12-14 | `rby1-openpi` / 6개 파일(`config.py`, `connector_dataset.py` 신규, `data_loader.py`, `compute_norm_stats.py`, `zmq_policy_server.py`, `examples/aloha_real/robot_utils.py` 주석 1줄) | 204줄 추가, 3줄 삭제. 원본 81fafb6 대비 전체 차이를 [`patches/rby1-openpi.patch`](../patches/rby1-openpi.patch)로 분리했다. 원본에 적용하면 이 저장소의 사본과 같아진다(`.github`, `.vscode` 삭제 제외) | 이 저장소는 초기 커밋에 공식 레포 변경이 섞여 있어 별도 커밋으로 나눌 수 없다. 원본 갱신 시 patch로 다시 적용한다 | 사용자(12/14 지시) |
+
+- 통합 변경(2026-12-14). 위 표의 첫 행은 초기 설정 추가 시점의 기록이다. 현재 `rby1-openpi`의 `config.py`에는 파일럿과 본 학습 전용 설정이 각각 전체 FT 및 LoRA로 등록돼 있다. 학습용 ID는 `local/rby1_connector_pilot_v21`과 `local/rby1_connector_insertion_v21`이다. `connector_dataset.py`, `data_loader.py`, `scripts/compute_norm_stats.py`가 선정 목록과 학습 통계를 연결한다.
 - 참고: `rby1-openpi`의 `.github/` 삭제 3건(CODEOWNERS, workflows 2개)은 이 작업 전부터 있던 미커밋 변경이다. 이번 변경과 무관하다.
 - 변환기 원본은 `third_party/lerobot_conversion`의 6b74d7f이며 통합하면서 로컬 파일을 수정했다.

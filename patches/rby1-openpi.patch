@@ -1,0 +1,374 @@
+Project changes to rby1-openpi, against RainbowRobotics/rby1-openpi 81fafb6a6db8d4adca46e24860cbcbee5f27ca80.
+Record: docs/02_repo_survey.md section 10. Apply from a clean checkout of that commit:
+  git apply /path/to/rby1-openpi.patch
+
+diff --git a/examples/aloha_real/robot_utils.py b/examples/aloha_real/robot_utils.py
+index 965a11e..09714c2 100644
+--- a/examples/aloha_real/robot_utils.py
++++ b/examples/aloha_real/robot_utils.py
+@@ -63,7 +63,7 @@ class ImageRecorder:
+         )
+         # setattr(self, f'{cam_name}_secs', data.images[0].header.stamp.secs)
+         # setattr(self, f'{cam_name}_nsecs', data.images[0].header.stamp.nsecs)
+-        # cv2.imwrite('/home/lucyshi/Desktop/sample.jpg', cv_image)
++        # cv2.imwrite('sample.jpg', cv_image)
+         if self.is_debug:
+             getattr(self, f"{cam_name}_timestamps").append(
+                 data.images[0].header.stamp.secs + data.images[0].header.stamp.nsecs * 1e-9
+diff --git a/scripts/compute_norm_stats.py b/scripts/compute_norm_stats.py
+index c8aef87..fc3ba4f 100644
+--- a/scripts/compute_norm_stats.py
++++ b/scripts/compute_norm_stats.py
+@@ -6,12 +6,14 @@ to the config assets directory.
+ """
+ 
+ import numpy as np
++import torch
+ import tqdm
+ import tyro
+ 
+ import openpi.models.model as _model
+ import openpi.shared.normalize as normalize
+ import openpi.training.config as _config
++import openpi.training.connector_dataset as _connector
+ import openpi.training.data_loader as _data_loader
+ import openpi.transforms as transforms
+ 
+@@ -41,6 +43,11 @@ def create_torch_dataloader(
+             RemoveStrings(),
+         ],
+     )
++    if data_config.repo_id in _connector.REPOS:
++        # Include every approved frame, including the last partial batch. Normalization
++        # runs on the CPU and does not require the train loader's fixed JAX batch shape.
++        loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, drop_last=False)
++        return loader, len(loader)
+     if max_frames is not None and max_frames < len(dataset):
+         num_batches = max_frames // batch_size
+         shuffle = True
+@@ -90,6 +97,15 @@ def main(config_name: str, max_frames: int | None = None):
+     config = _config.get_config(config_name)
+     data_config = config.data.create(config.assets_dirs, config.model)
+ 
++    connector = data_config.repo_id in _connector.REPOS
++    if connector:
++        if max_frames is not None:
++            raise ValueError("Use the entire approved RB-Y1 dataset for normalization")
++        output_path = config.assets_dirs / data_config.repo_id
++        if output_path.exists() or output_path.is_symlink():
++            raise FileExistsError(f"Preserve existing normalization assets: {output_path}")
++        selection = _connector.selection_id(data_config.repo_id)
++
+     if data_config.rlds_data_dir is not None:
+         data_loader, num_batches = create_rlds_dataloader(
+             data_config, config.model.action_horizon, config.batch_size, max_frames
+@@ -110,7 +126,13 @@ def main(config_name: str, max_frames: int | None = None):
+ 
+     output_path = config.assets_dirs / data_config.repo_id
+     print(f"Writing stats to: {output_path}")
++    if connector:
++        if selection != _connector.selection_id(data_config.repo_id):
++            raise ValueError("RB-Y1 dataset changed while computing statistics")
++        output_path.mkdir(parents=True, exist_ok=False)
+     normalize.save(output_path, norm_stats)
++    if connector:
++        (output_path / "resfit_selection.sha256").write_text(selection + "\n")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/src/openpi/serving/zmq_policy_server.py b/src/openpi/serving/zmq_policy_server.py
+index 837294a..a7aa6a0 100644
+--- a/src/openpi/serving/zmq_policy_server.py
++++ b/src/openpi/serving/zmq_policy_server.py
+@@ -1,5 +1,6 @@
+ from dataclasses import dataclass
+ import io
++from pathlib import Path
+ import time
+ from typing import Any
+ 
+@@ -71,8 +72,9 @@ class ServerConfig:
+ 
+ 
+ class Pi05ZMQPolicyServer:
+-    def __init__(self, policy: Any, host: str, port: int, timeout_ms: int):
++    def __init__(self, policy: Any, host: str, port: int, timeout_ms: int, checkpoint_id: str = ""):
+         self.policy = policy
++        self.checkpoint_id = checkpoint_id
+         self.address = f"tcp://{host}:{port}"
+ 
+         self.ctx = zmq.Context()
+@@ -95,10 +97,15 @@ class Pi05ZMQPolicyServer:
+                 if endpoint == "ping":
+                     response = True
+ 
++                elif endpoint == "checkpoint":
++                    response = {"checkpoint_id": self.checkpoint_id}
++
+                 elif endpoint == "reset":
+                     response = {"ok": True}
+ 
+                 elif endpoint == "get_action":
++                    if "checkpoint_id" in data and data["checkpoint_id"] != self.checkpoint_id:
++                        raise ValueError("Unexpected frozen checkpoint")
+                     observation = data["observation"]
+ 
+                     infer_start = time.perf_counter()
+@@ -117,6 +124,8 @@ class Pi05ZMQPolicyServer:
+                     print(f"action_dim={action_dim}")
+ 
+                     response = result
++                    if "checkpoint_id" in data:
++                        response = {**result, "checkpoint_id": self.checkpoint_id}
+ 
+                 else:
+                     response = {"error": f"Unknown endpoint: {endpoint}"}
+@@ -145,6 +154,9 @@ def main(config: ServerConfig) -> None:
+     print(f"  Host: {config.host}")
+     print(f"  Port: {config.port}")
+ 
++    path = Path(config.checkpoint_dir).expanduser()
++    checkpoint_id = f"{config.config_name}/{path.parent.name}/{path.name}"
++    print(f"  Checkpoint id: {checkpoint_id}")
+     train_config = _config.get_config(config.config_name)
+     policy = policy_config.create_trained_policy(train_config, config.checkpoint_dir)
+ 
+@@ -153,6 +165,7 @@ def main(config: ServerConfig) -> None:
+         host=config.host,
+         port=config.port,
+         timeout_ms=config.timeout_ms,
++        checkpoint_id=checkpoint_id,
+     )
+     server.run()
+ 
+diff --git a/src/openpi/training/config.py b/src/openpi/training/config.py
+index 34c29bd..f2280d8 100644
+--- a/src/openpi/training/config.py
++++ b/src/openpi/training/config.py
+@@ -608,6 +608,12 @@ class TrainConfig:
+     def __post_init__(self) -> None:
+         if self.resume and self.overwrite:
+             raise ValueError("Cannot resume and overwrite at the same time.")
++        if self.name.startswith("pi05_rby1_connector"):
++            if self.overwrite:
++                raise ValueError("Use a new RB-Y1 experiment name or resume the existing run")
++            subset = "pilot" if "_pilot" in self.name else "insertion"
++            if self.data.repo_id != f"local/rby1_connector_{subset}_v21":
++                raise ValueError("Connector training requires the matching approved v2.1 subset")
+ 
+ 
+ # Use `get_config` if you need to get a config by name in your code.
+@@ -646,6 +652,67 @@ _CONFIGS = [
+             clip_gradient_norm=1.0,
+         ),
+     ),
++    TrainConfig(
++        name="pi05_rby1_connector",
++        model=pi0_config.Pi0Config(
++            pi05=True,
++            action_horizon=40,
++        ),
++        data=LeRobotRBY1DataConfig(
++            repo_id="local/rby1_connector_insertion_v21",
++            base_config=DataConfig(prompt_from_task=True),
++            use_delta_joint_actions=True,
++        ),
++        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
++        batch_size=32,
++        num_train_steps=50_000,
++        log_interval=100,
++        save_interval=5_000,
++        fsdp_devices=1,
++        freeze_filter=nnx.Nothing,
++        seed=1000,
++        lr_schedule=_optimizer.CosineDecaySchedule(
++            warmup_steps=10_000,
++            peak_lr=5e-5,
++            decay_steps=1_000_000,
++            decay_lr=5e-5,
++        ),
++        optimizer=_optimizer.AdamW(
++            b1=0.9,
++            b2=0.95,
++            eps=1e-8,
++            weight_decay=1e-10,
++            clip_gradient_norm=1.0,
++        ),
++    ),
++    TrainConfig(
++        name="pi05_rby1_connector_lora",
++        model=pi0_config.Pi0Config(
++            pi05=True,
++            action_horizon=40,
++            paligemma_variant="gemma_2b_lora",
++            action_expert_variant="gemma_300m_lora",
++        ),
++        data=LeRobotRBY1DataConfig(
++            repo_id="local/rby1_connector_insertion_v21",
++            base_config=DataConfig(prompt_from_task=True),
++            use_delta_joint_actions=True,
++        ),
++        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
++        batch_size=32,
++        num_train_steps=50_000,
++        log_interval=100,
++        save_interval=5_000,
++        fsdp_devices=1,
++        freeze_filter=pi0_config.Pi0Config(
++            pi05=True,
++            action_horizon=40,
++            paligemma_variant="gemma_2b_lora",
++            action_expert_variant="gemma_300m_lora",
++        ).get_freeze_filter(),
++        ema_decay=None,
++        seed=1000,
++    ),
+     #
+     # Inference Aloha configs.
+     #
+@@ -1058,6 +1125,20 @@ _CONFIGS = [
+     *polaris_config.get_polaris_configs(),
+ ]
+ 
++# Pilot runs always use separate local datasets, normalization assets and checkpoints.
++_CONFIGS += [
++    dataclasses.replace(
++        cfg,
++        name=cfg.name.replace("connector", "connector_pilot"),
++        data=dataclasses.replace(cfg.data, repo_id="local/rby1_connector_pilot_v21"),
++        num_train_steps=30,
++        log_interval=5,
++        wandb_enabled=False,
++    )
++    for cfg in _CONFIGS
++    if cfg.name in {"pi05_rby1_connector", "pi05_rby1_connector_lora"}
++]
++
+ if len({config.name for config in _CONFIGS}) != len(_CONFIGS):
+     raise ValueError("Config names must be unique.")
+ _CONFIGS_DICT = {config.name: config for config in _CONFIGS}
+diff --git a/src/openpi/training/connector_dataset.py b/src/openpi/training/connector_dataset.py
+new file mode 100644
+index 0000000..a57dbae
+--- /dev/null
++++ b/src/openpi/training/connector_dataset.py
+@@ -0,0 +1,72 @@
++"""Local RB-Y1 connector datasets. Verify selection before LeRobot can fall back to the Hub."""
++
++import hashlib
++import json
++import logging
++import os
++from pathlib import Path
++
++REPOS = {"local/rby1_connector_insertion_v21", "local/rby1_connector_pilot_v21"}
++
++
++def dataset_root(repo_id: str) -> Path:
++    if repo_id not in REPOS or not os.environ.get("HF_LEROBOT_HOME"):
++        raise ValueError("Set HF_LEROBOT_HOME to the approved v2.1 dataset parent containing local/")
++    return Path(os.environ["HF_LEROBOT_HOME"]).expanduser() / repo_id
++
++
++def selection_id(repo_id: str) -> str:
++    path = dataset_root(repo_id) / "meta/resfit_selection.json"
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def verify_dataset(repo_id: str) -> int:
++    """Check train split, file list, provenance, episode numbering and frame counts."""
++    root = dataset_root(repo_id)
++    meta = root / "meta"
++    info = json.loads((meta / "info.json").read_text())
++    manifest = json.loads((meta / "resfit_selection.json").read_text())
++    episodes = [json.loads(line) for line in (meta / "episodes.jsonl").read_text().splitlines()]
++    tasks = [json.loads(line) for line in (meta / "tasks.jsonl").read_text().splitlines()]
++    stats = [json.loads(line) for line in (meta / "episodes_stats.jsonl").read_text().splitlines()]
++    mapping = manifest["mapping"]
++    n = len(mapping)
++    frames = sum(m["length"] for m in mapping)
++    ids = [m["source_episode"] for m in mapping]
++    if (
++        not n
++        or ids != sorted(set(ids))
++        or ids != manifest["accepted_ids"]
++        or ids[0] < 0
++        or ids[-1] >= manifest["source_episodes"]
++        or len(tasks) != 1
++        or tasks[0]["task_index"] != 0
++        or [entry["episode_index"] for entry in stats] != list(range(n))
++        or manifest["source_repo_id"] + "_v21" != repo_id
++        or info["codebase_version"] != "v2.1"
++        or info["splits"] != {"train": f"0:{n}"}
++        or not len(episodes) == info["total_episodes"] == n == manifest["accepted_episodes"]
++        or not info["total_frames"] == frames == manifest["accepted_frames"]
++        or len(list((root / "data").rglob("*.parquet"))) != n
++    ):
++        raise ValueError(f"Invalid RB-Y1 selection: {root}")
++    for i, (m, ep) in enumerate(zip(mapping, episodes, strict=True)):
++        names = {"episode_index": i, "episode_chunk": i // info["chunks_size"]}
++        path = root / info["data_path"].format(**names)
++        if (
++            m["mock"] is not False
++            or m["outcome"] != "success"
++            or m["insert_hand"] != "left"
++            or not ep["episode_index"] == m["episode_index"] == i
++            or ep["length"] != m["length"]
++            or ep["tasks"] != [tasks[0]["task"]]
++            or stats[i]["stats"]["action"]["count"] != [ep["length"]]
++            or m["parquet_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()
++        ):
++            raise ValueError(f"Invalid RB-Y1 episode {i}")
++        for camera in ("front", "left", "right"):
++            video = root / info["video_path"].format(video_key=f"observation.images.{camera}", **names)
++            if not video.is_file():
++                raise FileNotFoundError(video)
++    logging.info("RB-Y1 %s: selected %d/%d episodes (%d frames)", repo_id, n, manifest["source_episodes"], frames)
++    return frames
+diff --git a/src/openpi/training/data_loader.py b/src/openpi/training/data_loader.py
+index e2ee7dd..344578b 100644
+--- a/src/openpi/training/data_loader.py
++++ b/src/openpi/training/data_loader.py
+@@ -13,6 +13,7 @@ import torch
+ 
+ import openpi.models.model as _model
+ import openpi.training.config as _config
++import openpi.training.connector_dataset as _connector
+ from openpi.training.droid_rlds_dataset import DroidRldsDataset
+ import openpi.transforms as _transforms
+ 
+@@ -137,14 +138,22 @@ def create_torch_dataset(
+     if repo_id == "fake":
+         return FakeDataset(model_config, num_samples=1024)
+ 
+-    dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
++    kwargs = {}
++    if repo_id in _connector.REPOS:
++        approved_frames = _connector.verify_dataset(repo_id)
++        kwargs["root"] = _connector.dataset_root(repo_id)
++    dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id, **kwargs)
+     dataset = lerobot_dataset.LeRobotDataset(
+         data_config.repo_id,
++        **kwargs,
+         delta_timestamps={
+             key: [t / dataset_meta.fps for t in range(action_horizon)] for key in data_config.action_sequence_keys
+         },
+     )
+ 
++    if repo_id in _connector.REPOS and len(dataset) != approved_frames:
++        raise ValueError("LeRobot dataset length differs from the selected RB-Y1 frames")
++
+     if data_config.prompt_from_task:
+         dataset = TransformedDataset(dataset, [_transforms.PromptFromLeRobotTask(dataset_meta.tasks)])
+ 
+@@ -240,6 +249,10 @@ def create_data_loader(
+         framework: The framework to use ("jax" or "pytorch").
+     """
+     data_config = config.data.create(config.assets_dirs, config.model)
++    if data_config.repo_id in _connector.REPOS and not skip_norm_stats:
++        selection = config.assets_dirs / data_config.repo_id / "resfit_selection.sha256"
++        if selection.read_text().strip() != _connector.selection_id(data_config.repo_id):
++            raise ValueError("Recompute normalization statistics for this RB-Y1 selection")
+     logging.info(f"data_config: {data_config}")
+ 
+     if data_config.rlds_data_dir is not None:
