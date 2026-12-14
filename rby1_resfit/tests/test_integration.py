@@ -19,10 +19,10 @@ from rby1_resfit.executor.kinematics import ModelM, Port, calibrate
 from rby1_resfit.executor.pi05_client import ChunkPolicy, Pi05, wrist
 from rby1_resfit.executor.run import Mock, mock_setup, shadow, smoke
 from rby1_resfit.executor.session import FullTaskPreview, run_attempt
-from rby1_resfit.executor.stage_detector import StageDetector
+from rby1_resfit.executor.stage_detector import Rule, StageDetector
 from rby1_resfit.rl.learner import Learner, LearnerConfig, compose_action
 from rby1_resfit.rl.train import Schedule, Trainer, train
-from rby1_resfit.safety.checks import Rejected, check
+from rby1_resfit.safety.checks import Rejected, SystemFault, check
 
 
 class Integration(unittest.TestCase):
@@ -172,6 +172,79 @@ class Integration(unittest.TestCase):
         self.assertFalse(gate.update(self.state, [0.09, 0.0, 0.0]))
         self.assertEqual(gate.failure, "F4")
         self.assertFalse(any(gate.update(self.state, np.zeros(3)) for _ in range(10)))
+
+    def test_gate_detects_drop_when_empty_threshold_is_set(self):
+        rule = Rule(empty=0.05)
+        held, empty = self.state.copy(), self.state.copy()
+        held[15], empty[15] = 0.2, 0.0
+        gate = StageDetector(rule)
+        self.assertFalse(any(gate.update(empty, np.zeros(3)) for _ in range(5)))
+        self.assertEqual([gate.update(held, np.zeros(3)) for _ in range(3)], [False, False, True])
+        self.assertEqual([gate.update(empty, np.zeros(3)) for _ in range(5)], [True] * 4 + [False])
+        self.assertEqual(gate.failure, "F2")
+        # Disabled by default: a fully closed reading still counts as holding.
+        self.assertTrue(Rule().holding(0.0))
+        with self.assertRaises(ValueError):
+            Rule(empty=0.3)
+
+    def test_limit_stop_after_a_command_is_recorded_as_f8(self):
+        chunk = np.tile(self.state, (40, 1))
+        chunk[1:, 7] += 1.5  # second target jumps past the step limit
+        self.policy = ChunkPolicy(lambda *_: chunk.copy(), "mock left insertion")
+        env = Mock(self.model, steps=10)
+        ep = self.attempt(env, mode="base_only")
+        self.assertTrue(env.stopped)
+        self.assertEqual((env.count, len(ep), ep.failure_code), (1, 1, "F8"))
+        self.assertTrue(ep.terminated)
+        self.assertFalse(ep.reward.any())
+        np.testing.assert_array_equal(ep.base[-1], chunk[1])
+
+    def test_system_fault_mid_episode_is_discarded_and_limit_is_f8(self):
+        real_check = check
+        for error, expect_f8 in ((SystemFault("stale"), False), (Rejected("workspace"), True)):
+            calls = []
+
+            def flaky(*args, error=error, calls=calls, **kwargs):
+                calls.append(1)
+                # 3 start checks, pre/post-step of t=0, then pre-step of t=1.
+                if len(calls) == 6:
+                    raise error
+                return real_check(*args, **kwargs)
+
+            env = Mock(self.model, steps=10)
+            with patch("rby1_resfit.executor.episode_runner.check", flaky):
+                if expect_f8:
+                    ep = self.attempt(env)
+                    self.assertEqual((len(ep), ep.failure_code), (1, "F8"))
+                else:
+                    with self.assertRaises(SystemFault):
+                        self.attempt(env)
+            self.assertTrue(env.stopped)
+            self.assertEqual(env.count, 1)
+
+    def test_over_insertion_margin_is_an_explicit_limit(self):
+        _, inverse, R = self.model.features(self.q, self.state, self.port)
+        limits = replace(self.limits, port_speed=10.0)
+
+        def push(depth, margin):
+            target = compose_action(self.state, inverse, R, [0.0, 0.0, depth], 1.0)
+            check(
+                self.model,
+                self.port,
+                self.obs,
+                self.state,
+                target,
+                replace(limits, over_insertion=margin),
+                age=0.0,
+                pause=0.0,
+            )
+
+        push(0.015, 0.002)  # port depth is 0.02 in the mock fixture
+        with self.assertRaisesRegex(Rejected, "workspace"):
+            push(0.03, 0.002)
+        push(0.03, 0.015)
+        with self.assertRaises(ValueError):
+            replace(limits, over_insertion=0.0)
 
     def test_applied_action_and_timeout(self):
         orig = self.env.step

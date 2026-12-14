@@ -256,7 +256,15 @@ class LearnerTests(unittest.TestCase):
             return np.clip((array - stats.action_center) / stats.action_half_range, -1, 1)
 
         np.testing.assert_allclose(seen["features"][:, -16:], norm(b["base"]), atol=1e-6)
-        np.testing.assert_allclose(seen["features"][:, -22:-16], b["pose_error"])
+        # Position spread (2.8 mm) is kept; the tiny rotation spread hits its floor.
+        np.testing.assert_allclose(stats.pose_std[:3], 0.002 * np.sqrt(2), rtol=1e-5)
+        np.testing.assert_allclose(stats.pose_std[3:], 0.01)
+        np.testing.assert_allclose(
+            seen["features"][:, -22:-16],
+            (b["pose_error"] - stats.pose_mean) / stats.pose_std,
+            rtol=1e-5,
+            atol=1e-5,
+        )
         np.testing.assert_allclose(
             seen["features"][:, -38:-22], (b["state"] - stats.state_mean) / stats.state_std
         )
@@ -343,6 +351,22 @@ class LearnerTests(unittest.TestCase):
         self.assertEqual(restored.update(self.batch), stats)
         for key in ("actor", "target_actor", "critics", "target_critics", "encoder", "target_encoder"):
             torch.testing.assert_close(original.state_dict()[key], restored.state_dict()[key])
+        legacy = original.state_dict()
+        legacy["stats"] = {k: v for k, v in legacy["stats"].items() if not k.startswith("pose")}
+        with self.assertRaisesRegex(ValueError, "normalization format"):
+            Learner.from_state_dict(legacy)
+
+    def test_critic_heads_see_action_directly(self):
+        # A change in the 7D command must reach every head without the trunk.
+        agent = make_agent()
+        x = torch.zeros(1, agent.config.embed_dim + 38)
+        left = torch.zeros(1, 7, requires_grad=True)
+        with torch.no_grad():
+            for module in agent.critics.trunk:
+                if isinstance(module, torch.nn.Linear):
+                    module.weight.zero_()
+        agent.critics(x, left).sum().backward()
+        self.assertTrue(torch.count_nonzero(left.grad))
 
     def test_invalid_config_and_inputs_rejected(self):
         for options in (

@@ -12,7 +12,7 @@
 |---|---|---|
 | 에피소드 시작 | 정렬 시작 조건(`docs/04` §3). 시작 검사에서 자동 규칙이 참이어야 한다 | 리셋은 `docs/04` §6 |
 | 제어 주기 | 30 Hz(1스텝 33.3 ms) | ADR-011 |
-| 관측 s | ① 손 B 손목 영상 84×84 RGB ② proprio: 16D 관절 상태(정규화) + 손 B EE의 T_port 기준 위치 오차 3D와 회전 오차 3D(axis-angle) ③ a_base 16D(정규화) | front 카메라 추가 여부는 [결정 필요]. 기본은 손목 1대(`docs/01` §3) |
+| 관측 s | ① 손 B 손목 영상 84×84 RGB ② proprio: 16D 관절 상태(정규화) + 손 B EE의 T_port 기준 위치 오차 3D와 회전 오차 3D(axis-angle). 자세 오차는 시연 평균·표준편차로 z-score한다(하한 1 mm, 0.01 rad). 미터 그대로면 1e-3 크기라 망이 거의 보지 못한다 ③ a_base 16D(정규화) | front 카메라 추가 여부는 [결정 필요]. 기본은 손목 1대(`docs/01` §3) |
 | 행동 a_res | Δx ∈ ℝ³: 손 B EE 병진 보정, **T_port 좌표계**(z = 삽입축). 선택 사항으로 삽입축 회전 1D를 더할 수 있다 [결정 필요] | 스텝 단위 보정이며 누적하지 않는다 |
 | 보상 r | 완전 체결 스텝에서 1, 그 외 0 | 운영자 `1`/`0` 키(`docs/09` §1) |
 | 종료 d | 성공, 실패(F2~F8), T_max(450스텝 가정), residual OFF 전환(F4) | 시간 초과도 done=1로 두고 bootstrap하지 않는다. ResFiT 코드와 같다(`docs/02` §6-4) |
@@ -53,7 +53,7 @@ a_exec = a_base 에서 손 B 팔 7차원만 q_cmd_B로 바꾼 16D → safety →
 |---|---|---|
 | 인코더 | MinViT, 84×84, 카메라마다 1개, 처음부터 학습한다. 현 구현은 9×9 토큰, 1층 Transformer를 사용한다. **critic loss로만** 갱신한다. DrQ random shift pad 4 | `RF/off_policy/networks/min_vit.py`, `RF/off_policy/common_utils/data_aug.py:9` |
 | actor | [인코더 특징(stop-grad), proprio, a_base] → MLP(LayerNorm) → tanh × action_scale. 마지막 층 초기화 스케일 0 | `RF/off_policy/rl/actor.py:155-172`, `RF/config/residual_td3.py:98` |
-| critic | [인코더 특징, proprio, a_base, a_crit] → 공유 trunk + Q head 10개, LayerNorm | `RF/off_policy/rl/critic.py:250,573` |
+| critic | [인코더 특징, proprio, a_base, a_crit] → 공유 trunk + Q head 10개, LayerNorm. 각 head 입력은 [trunk 출력, proprio, a_base, a_crit]다(skip). mm 단위 residual이 LayerNorm bottleneck을 거치지 않고 head에 닿는다 | `RF/off_policy/rl/critic.py:250,573`(`SpatialEmbQEnsemble`의 `cat(z, prop, action)`) |
 | **critic 행동 a_crit** | **실제 실행된 손 B 팔 7D 명령 q_cmd_B**(시연 통계로 [-1,1] 정규화). 시연 전이는 시연 행동의 손 B 7D | ADR-018. EE 공간 Δx와 관절 공간 a_base는 더할 수 없으므로 실행 명령으로 통일한다 |
 | actor 기울기 경로 | a_crit = norm(q_base_B + Jpinv_t · R · Δx_θ). J⁺는 버퍼에 저장된 상수 행렬이라 미분할 수 있다 | 설계 |
 | 은닉 크기, 층 수 | 은닉층 2개, 폭 1024, 영상 임베딩 128 | `RF/config/rlpd.py`. `rby1_resfit/configs/rl.yaml` |

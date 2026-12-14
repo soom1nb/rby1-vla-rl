@@ -76,6 +76,7 @@ def mock_setup(model):
         0.05,
         5.0,
         1.0,
+        0.002,
     )
     policy = ChunkPolicy(lambda *_: np.tile(home.state, (40, 1)), "mock left insertion")
     return port, limits, policy
