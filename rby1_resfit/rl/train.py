@@ -64,6 +64,8 @@ class Trainer:
                 or not np.array_equal(ep.chunk_idx, np.arange(len(ep)) // PREFIX)
             ):
                 raise ValueError("Invalid demonstration or provenance")
+            if ep.width != config.width:
+                raise ValueError("Demo residual width differs from the learner config")
             self.ids.add(ep.episode_id)
             self.demos.add(ep)
         self.learner = Learner(config, device=device, stats=Statistics.fit(demos))
@@ -79,6 +81,7 @@ class Trainer:
             or not ep.calibration_id
             or (ep.checkpoint_id, ep.calibration_id) != self.demos.setup
             or ep.dx_res is None
+            or ep.width != self.learner.config.width
             or (not ep.reward[-1] and not ep.failure_code)
             or ep.chunk_idx is None
             or not np.array_equal(ep.chunk_idx, np.arange(len(ep)) // PREFIX)
@@ -135,9 +138,8 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="cpu"):
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(output)
+def prepare(demos, online, *, resume=None, config=CONFIG, seed=0, device="cpu", synthetic=False):
+    """Trainer from immutable demos and an optional checkpoint. Returns (trainer, demo_hash, history)."""
     settings = yaml.safe_load(config.read_text())
     cfg, schedule = LearnerConfig(**settings["learner"]), Schedule(**settings["training"])
     manifest = demos / "manifest.json"
@@ -146,6 +148,8 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
     paths = sorted(demos.glob("demo_*.npz"))
     if data["prefix"] != PREFIX or [p.stem for p in paths] != [e["id"] for e in items]:
         raise ValueError("Incomplete or mismatched demo set")
+    if tuple(data.get("rotation_axes", ())) != cfg.rotation_axes:
+        raise ValueError("Demo J+ was computed for different rotation axes. Rerun precompute")
     demo_hash = [digest(p) for p in [manifest, *paths]]
 
     def approved():
@@ -155,7 +159,7 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
                 raise ValueError(f"Demo length or ID mismatch: {p}")
             yield ep
 
-    trainer = Trainer(approved(), cfg, schedule, seed=seed, device=device)
+    trainer = Trainer(approved(), cfg, schedule, seed=seed, device=device, synthetic=synthetic)
     trainer.task = data["task"]
     if trainer.demos.setup != (data["checkpoint_id"], data["calibration_id"]):
         raise ValueError("Different calibration or π0.5 checkpoint")
@@ -165,7 +169,7 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
     if resume:
         ckpt = torch.load(resume, weights_only=True, map_location="cpu")
         if (
-            ckpt["synthetic"]
+            ckpt["synthetic"] != synthetic
             or ckpt["demo_hash"] != demo_hash
             or ckpt["schedule"] != asdict(schedule)
             or ckpt["setup"] != trainer.demos.setup
@@ -177,17 +181,30 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
         if device.startswith("cuda") and ckpt["cuda_rng"]:
             torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
         previous = ckpt["history"]
+    return trainer, demo_hash, previous
+
+
+def ingest(trainer, path, index, previous):
+    """Add online file `index`. Files already in the checkpoint history only refill replay."""
+    record = (path.name, digest(path))
+    restore = index < len(previous)
+    if restore and previous[index] != record:
+        raise ValueError(f"Episode order or content changed at {path.name}")
+    ep = Episode.load(path)
+    metrics = trainer.add(ep, replay_only=restore)
+    trainer.history.append(record)
+    return ep, metrics, restore
+
+
+def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="cpu"):
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    trainer, demo_hash, previous = prepare(demos, online, resume=resume, config=config, seed=seed, device=device)
     files = sorted(online.glob("*.npz"))
     if len(files) < len(previous):
         raise ValueError("Online episodes needed to resume are missing")
     for i, p in enumerate(files):
-        record = (p.name, digest(p))
-        restore = i < len(previous)
-        if restore and previous[i] != record:
-            raise ValueError(f"Episode order or content changed at {p.name}")
-        ep = Episode.load(p)
-        metrics = trainer.add(ep, replay_only=restore)
-        trainer.history.append(record)
+        ep, metrics, restore = ingest(trainer, p, i, previous)
         if not restore:
             if (i + 1) % 10 == 0 and i + 1 < len(files):
                 trainer.save(output.with_name(f"{output.stem}.ep{i + 1:06d}.pt"), demo_hash)

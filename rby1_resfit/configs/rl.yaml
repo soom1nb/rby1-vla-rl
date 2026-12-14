@@ -15,6 +15,11 @@ learner:
   noise_clip: 1.5
   exploration_noise: 0.25
   warmup_scale: 0.5
+  # Optional wrist correction (docs/07 §2-1). Off: both empty. To enable, list
+  # one or two port axes (0=x, 1=y, 2=z) and approved limits in radians, the
+  # same as safety.yaml residual, then rerun precompute_base_actions.
+  rotation_axes: []
+  rotation_scale: []
 training:
   batch_size: 256
   n_step: 3

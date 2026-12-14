@@ -2,7 +2,7 @@
 
 오른손으로 커넥터를 집어 왼손에 건넨 뒤 오른손은 보드를 지지한다. π0.5가 전체 작업의 16차원 목표를 생성한다. 정렬부터 체결까지 ResFiT가 **왼팔 7개 관절만** 보정한다. 이 폴더와 같은 저장소의 `rby1-openpi`, `rby1-lerobot`, `third_party/lerobot_conversion`을 함께 사용한다.
 
-**현재 검증 범위**는 모의 녹화, 변환, SDK 오프라인 운동학, 합성 데이터 학습·재개, 명령을 보내지 않는 정책 재생과 평가 집계다. 실제 자율 삽입용 장비 어댑터는 연결하지 않았다. 녹화와 기존 비동기 클라이언트는 실제 장비를 움직일 수 있다. 아래 검증 명령은 장비에 연결하지 않는다.
+**현재 검증 범위**는 모의 녹화, 변환, SDK 오프라인 운동학, 합성 데이터 학습·재개, 명령을 보내지 않는 정책 재생, 평가 집계, 그리고 실장비 실행기(`executor/robot_run.py`)의 **mock** 실행이다. 실행기는 로봇에서 아직 돌리지 않았다. 녹화, 기존 비동기 클라이언트, 실행기의 `--real` 단계는 실제 장비를 움직일 수 있다. 아래 검증 명령은 장비에 연결하지 않는다.
 
 ## 1. 저장소 최상위 폴더에서 확인하기
 
@@ -30,7 +30,7 @@ python -c "import lerobot_robot_rby1 as rb; print(rb.__file__)"
 
 ## 3. 오프라인 RL 버퍼 만들기
 
-[운동학](executor/kinematics.py)은 SDK로 로컬 Model M v1.2 URDF를 읽는다. 같은 파지로 정렬한 포트 입구 자세와 완전 체결 자세를 짝으로 측정한다. `pairs.npz`의 `approach_q`와 `inserted_q`는 각각 같은 순서의 5쌍 이상, 모양 `[N,26]`인 SDK 관절 위치다. 왼손 EE 위치의 평균 변위가 포트 +Z가 된다. 이 방향과 깊이를 실제 영상과 대조한다. 기구 또는 파지 자세가 달라지면 다시 측정한다.
+[운동학](executor/kinematics.py)은 SDK로 로컬 Model M v1.2 URDF를 읽는다. 같은 파지로 정렬한 포트 입구 자세와 완전 체결 자세를 짝으로 측정한다. [기록 도구](tools/capture_port_pairs.py)가 로봇 상태만 읽어(명령 없음) `pairs.npz`를 만든다. 텔레옵으로 자세를 잡은 채 다른 터미널에서 `a`(입구) → `i`(체결)를 5쌍 이상 누르고 `w`로 저장한다. `approach_q`와 `inserted_q`는 같은 순서의 모양 `[N,26]`인 SDK 관절 위치다. 왼손 EE 위치의 평균 변위가 포트 +Z가 된다. 이 방향과 깊이를 실제 영상과 대조한다. 기구 또는 파지 자세가 달라지면 다시 측정한다.
 
 아래 예시는 출력 경로와 체크포인트 ID를 실제 실험에 맞춰 사용한다. 서버 로그의 `Checkpoint id`는 설정 이름, 실험 이름, 스텝 폴더명 순서다. 같은 이름으로 가중치를 교체하면 구분할 수 없으므로 실험 이름을 재사용하지 않는다. 사설망 추론은 원본 영상을 전송하며 인증·암호화가 없다. 기본 주소는 이 PC다.
 
@@ -38,6 +38,7 @@ python -c "import lerobot_robot_rby1 as rb; print(rb.__file__)"
 run="$HOME/rb_runs/connector_01"
 raw="$HOME/rb_data/rby1_connector_insertion"
 mkdir -p "$run/online"
+python -m rby1_resfit.tools.capture_port_pairs --output "$run/pairs.npz"   # 로봇 상태 읽기만
 python -m rby1_resfit.tools.calibrate_port "$run/pairs.npz" "$run/port.npz"
 python -m rby1_resfit.data.precompute_base_actions \
   --root "$raw" --output "$run/demos" --calibration "$run/port.npz" \
@@ -71,6 +72,24 @@ python -m rby1_resfit.executor.run shadow --checkpoint "$run/step_01.pt" \
 
 ## 5. 실험 전 확인
 
-[환경 계약](executor/episode_runner.py)의 실제 장비 구현과 독립적인 정지 감시, 30 Hz 주기, 리셋 동작, 명령 유지 만료 동작, 카메라 시간 동기화는 현장 검증이 필요하다. [사전 검사](safety/checks.py)는 양팔 토크·전류·추종 오차, 관절·속도·작업공간, 관측 시간과 deadman 상태를 확인한다. [안전 설계](../docs/08_safety.md)의 미측정값을 운영 한계로 채우지 않았다. 현재 버전은 한계 초과 시 명령을 거부한다. 프로그램이 장비의 물리적 정지를 보장하지 않는다.
+[환경 계약](executor/episode_runner.py)의 실제 장비 구현과 독립적인 정지 감시, 30 Hz 주기, 리셋 동작, 명령 유지 만료 동작, 카메라 시간 동기화는 현장 검증이 필요하다. [사전 검사](safety/checks.py)는 양팔 토크·전류·추종 오차, 관절·속도·작업공간, 관측 시간을 확인한다. [안전 설계](../docs/08_safety.md)의 미측정값을 운영 한계로 채우지 않았다. 현재 버전은 한계 초과 시 명령을 거부한다. 프로그램이 장비의 물리적 정지를 보장하지 않는다.
 
 [평가 안내](../docs/10_evaluation_protocol.md)에 따라 같은 초기 조건에서 동기 실행기 `base_only`와 `eval`을 비교한다. 전체 작업 결과는 별도로 집계한다. [코드 검토 반영 내역](../docs/13_integration.md)에서 검증 범위를 확인할 수 있다.
+
+## 6. 실장비 실행기
+
+[실행기](executor/robot_run.py)는 `dry` → `base_only` → `zero` → `train`(그 뒤 `eval`, `ab`) 순서만 허용한다. 앞 단계 통과 기록이 없거나 [safety.yaml](configs/safety.yaml)에 빈 값(null)이 있으면 시작하지 않는다. 명령 단계는 `--real`, robot.yaml `executor.allow_real: true`, safety.yaml 승인자·날짜가 모두 필요하다. 단계 기준과 정지 절차는 [안전 §0, §2](../docs/08_safety.md), 키와 명령 예는 [런북](../docs/09_operations_runbook.md)에 있다. learner는 옆PC GPU에서 [learner 서비스](rl/learner_service.py)로 돈다(CUDA 필수).
+
+로봇 없이 전체 흐름을 보려면 모의 파일을 만들고 `--mock`으로 실행한다. 모의 기록은 실장비 단계를 열지 않는다.
+
+```bash
+d=$(mktemp -d)/mock
+python -m rby1_resfit.executor.robot_run mock-setup --output "$d"
+C="--mock --run $d/run --calibration $d/port.npz --safety $d/safety.yaml --stage-log $d/stage_log.jsonl"
+python -m rby1_resfit.executor.robot_run dry $C --seconds 2
+python -m rby1_resfit.executor.robot_run base_only $C --attempts 2 --mock-verdicts 1,05
+python -m rby1_resfit.executor.robot_run zero $C --checkpoint "$d/init.pt" --attempts 2
+python -m rby1_resfit.executor.robot_run train $C --learner "$d/learner" --demos "$d/demos" \
+  --rl-config "$d/rl.yaml" --episodes 3 --mock-verdicts 1,s,05
+```
+

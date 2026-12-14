@@ -101,3 +101,27 @@
 - [ ] 파일럿 로그로 `over_insertion`(체결 순간 명령 깊이), `g_close`, `g_empty`(쥔 값과 빈 그리퍼 값)를 정한다
 - [ ] 실장비 `Environment` 어댑터 작성 후 `dry` → `base_only` → 보정 0 `real` 순서로 확인한다
 - [ ] 학습기 체크포인트는 개당 약 213 MB다. 200 에피소드면 약 43 GB이므로 보존 규칙을 정한다
+
+## 2026-12-14 (월) — 세션 4 (실행기)
+
+### 한 일
+- 이전 수정(학습기 정규화, critic skip, F8, over_insertion, Rule.empty, 문서)을 커밋했다(`a24e451`). rby1-openpi 변경은 업스트림 81fafb6 기준 patch로 남겼다(`ce6a14c`, `docs/02` §10).
+- 포트 자세 기록 도구 `tools/capture_port_pairs.py`: 로봇 상태만 읽고 `pairs.npz`를 만든다.
+- `pilot_report` 임계 후보: g_close/g_open/g_empty, step·tracking, 작업공간, over_insertion, d_on/d_off, action_scale(매니페스트 또는 대용값), 정렬 시작 손목 각도 분포. 출력 키는 safety.yaml과 같다.
+- 실장비 실행기: `configs/safety.yaml`+로더, `HoldRby1`, `Rby1Env`, 운영자 키, `robot_run`(단계 강제, mock 모드), learner 서비스, 스냅숏 교환, 보존 정책, 회전 residual 플래그.
+- 테스트 35개를 추가했다(전체 96개 통과, mock만 실행).
+
+### 결정 (사용자)
+- Q10: deadman 장치 없음. 보조자가 EMO를 들고 대기 + `s` 키(ADR-027).
+- learner는 옆PC GPU, CUDA 없으면 거부(ADR-028). 1 에피소드 지연 허용과 사이클 로그(ADR-029). 보존: 최신 3 + 25마다 1 + eval 최고 1(ADR-030). 회전 residual 플래그 기본 꺼짐(ADR-031). 단계 강제(ADR-032).
+- 보정을 켠 전체 작업 실시간 실행은 12/22 이후.
+
+### Claude가 추가한 것 (확인 필요)
+- 리셋 키 `t`(후퇴 → ready → 리더 동기화 → 텔레옵, ADR-033, Q17)와 safety.yaml `reset` 섹션.
+- actor 추론을 UPC 실행기 안에서 한다(Q7 구현안).
+
+### 다음 할 일
+- [ ] 12/15: 카메라 시리얼, 포트 자세 기록 → `calibrate_port`, 파일럿 녹화와 빈 그리퍼 닫힘 1개, QA, `pilot_report --port`
+- [ ] 12/16: hold 만료 시험(`docs/08` §3), safety.yaml 후보 갱신(시연 100개)
+- [ ] 12/18: safety.yaml 승인 → `robot_run dry` → `base_only` → `zero`, F3 비율로 회전 residual 결정(Q16)
+

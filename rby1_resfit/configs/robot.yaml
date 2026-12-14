@@ -17,3 +17,7 @@ cameras:
   front: {serial: "<FRONT_SERIAL>", width: 640, height: 480, fps: 30, rotation: 0}
   left: {serial: "<LEFT_SERIAL>", width: 480, height: 640, fps: 30, rotation: 90}
   right: {serial: "<RIGHT_SERIAL>", width: 480, height: 640, fps: 30, rotation: 90}
+
+# 실로봇 명령 전송 허용(docs/08 §0). robot_run의 --real 플래그와 둘 다 있어야 명령을 보낸다.
+executor:
+  allow_real: false

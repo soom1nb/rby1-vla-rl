@@ -209,12 +209,25 @@ python -m rby1_resfit.data.record_with_stages --stage.mode=align_only --stage.mo
 ```
 - `tee`로 남긴 로그에서 P4, P5, P9를 본다. `mkdir -p ~/rb_logs`를 먼저 한다.
 
-**[UPC]** `cd ~/rb` — 파일럿 분석(로봇 미접속)
+**[UPC]** `cd ~/rb` — (선택) 빈 그리퍼 닫힘 1개(**사용자 실행**). g_empty 후보용이다. 커넥터 없이 손 B 그리퍼를 2 s 이상 닫고 `n`으로 "empty close" 메모 후 `0`으로 끝낸다. 파일럿 5개 뒤라 에피소드 번호는 5다
+```bash
+python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=false --stage.confirm_real=true --resume=true \
+  --robot.type=rby1 --robot.address=192.168.30.1:50051 --teleop.type=rby1_leader_arm \
+  --dataset.repo_id=local/rby1_connector_pilot --dataset.root=$HF_LEROBOT_HOME/local/rby1_connector_pilot \
+  --dataset.push_to_hub=false \
+  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.fps=30 --dataset.num_episodes=1 --dataset.episode_time_s=30 --dataset.reset_time_s=60 \
+  --play_sounds=false 2>&1 | tee ~/rb_logs/pilot_empty_$(date +%m%d_%H%M).log
+```
+
+**[UPC]** `cd ~/rb` — 파일럿 분석(로봇 미접속). `--port`는 포트 보정 파일(`docs/04` §2-2)이고, 빈 그리퍼 에피소드를 녹화하지 않았으면 `--empty-episodes`를 뺀다
 ```bash
 python -m rby1_resfit.tools.pilot_report --dataset-root $HF_LEROBOT_HOME/local/rby1_connector_pilot \
-  --repo-id local/rby1_connector_pilot --frames-out ~/rb_logs/pilot_frames
+  --repo-id local/rby1_connector_pilot --frames-out ~/rb_logs/pilot_frames \
+  --port ~/rb/calib/port.npz --empty-episodes 5
 ls $HF_LEROBOT_HOME/local/rby1_connector_pilot/meta/info.json
 ```
+- 출력 끝의 `safety.yaml candidates` 블록은 `configs/safety.yaml`과 같은 키 이름이다. 승인값이 아니다(`docs/08` §4, §7). `align_start_angle`은 정렬 시작 때 손목 각도 오차 분포로, 12/18 F3 원인 분류의 기준선이다.
 - `pilot_report.json`에서 `qa_approved_ids`와 `excluded`를 먼저 확인한다. 모의·실패·미판정 시연은 시간과 영상 진단만 가능하다. 임계 후보는 검수를 통과한 실장비 시연과 Model M 1.2 URDF가 있을 때만 생성하며 장비 설정으로 자동 적용하지 않는다.
 - PNG(`~/rb_logs/pilot_frames`)는 [개발PC]로 가져와서 본다(§9).
 

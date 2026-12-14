@@ -36,7 +36,8 @@
 [옆PC] actor 서버: 에피소드 시작 때만 최신 가중치를 다시 로드
 ```
 
-- **residual actor 추론 위치**: 기본안은 [옆PC] actor 서버다. [결정 필요]
+- **residual actor 추론 위치**: 기본안은 [옆PC] actor 서버였다. [결정 필요]
+  - 구현(2026-12-14, ADR-028, Q7): UPC 실행기 프로세스 안에서 learner가 낸 actor 스냅숏(`actor/epN.pt`)을 읽어 CPU로 추론한다. 매 스텝 네트워크 왕복이 없다. 지연은 `dry --checkpoint`로 확인한다. 아래 actor 서버 그림과 표의 actor 서버 행은 대안으로 남긴다.
   - 이유: UPC에 GPU용 torch가 필요 없고, 가중치 동기화가 같은 머신 안에서 끝난다.
   - 요청 크기: 손 B 손목 영상을 84×84로 줄이면 약 21 KB, 여기에 proprio를 더한다.
   - 대안: UPC 안에서 직접 추론한다. UPC에서 torch와 GPU를 쓸 수 있는지 확인되면 바꾼다.
@@ -90,6 +91,6 @@
 | π0.5 서버 → executor | 위와 같음 | `{"actions": (40,16) 절대값, "policy_timing": {"infer_ms"}}`. 오류 시 `{"error"}` | – | [확인됨] |
 | executor → actor 서버 | ZMQ REQ/REP `:5560` | `{wrist_img(84,84,3) uint8, proprio, a_base(16,), weights_version}` → `{dx(3 또는 4,), weights_version}` | 매 스텝 | [기본안] |
 | executor → [RPC] | rby1_sdk 명령 스트림(priority 1) | `BodyComponentBasedCommandBuilder` 안의 팔별 `JointPositionCommandBuilder`, hold 약 1 s | 매 스텝 | [확인됨] `LRR/command_builders.py:225-329` (래퍼로 hold만 변경) |
-| executor → learner | 파일 전송(rsync) 또는 ZMQ PUSH | 에피소드 디렉토리(`docs/09` §4) | 에피소드마다 | [기본안] |
-| learner → actor 서버 | 공유 디스크 | `actor_v{N}.pt`와 `latest` 링크 | K 업데이트마다 | [기본안] |
+| executor → learner | rsync | `online/NNNNNN.npz`(`docs/07` §7) | 에피소드마다 | 구현 |
+| learner → executor | rsync(실행기가 가져감) | `actor/latest.json`과 `actor/epN.pt` 스냅숏 | 에피소드마다 | 구현 |
 | 운영자 → executor | UPC 터미널(ssh) 키 입력. 녹화 때는 보조자가 녹화 래퍼 터미널에서 입력(ADR-023) | 키 매핑 `docs/09` §1, `docs/05` §3-1 | 이벤트 | [기본안] |

@@ -274,7 +274,6 @@ class Integration(unittest.TestCase):
 
     def test_safety_and_stop_on_exception(self):
         for changed in (
-            {"deadman": False},
             {"current": np.full(26, 10.0)},
             {"torque": np.full(26, 10.0)},
             {"gravity": np.full(26, np.nan)},
@@ -295,7 +294,7 @@ class Integration(unittest.TestCase):
                 check(
                     self.model, self.port, self.obs, self.state, self.state, self.limits, age=dt, pause=pause
                 )
-        self.env.observe = lambda: replace(self.obs, timestamp=time.monotonic(), deadman=False)
+        self.env.observe = lambda: replace(self.obs, timestamp=time.monotonic(), current=np.full(26, 10.0))
         with self.assertRaises(Rejected):
             self.attempt(self.env)
         self.assertTrue(self.env.stopped)

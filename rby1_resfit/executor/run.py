@@ -46,7 +46,6 @@ class Mock:
             np.zeros(26),
             np.zeros(26),
             time.monotonic(),
-            True,
         )
 
     def step(self, command):

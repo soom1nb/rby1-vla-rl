@@ -1,7 +1,8 @@
 """Robot-free stand-ins for recording tests (mock mode, ADR-010/024).
 
 `MockRecordingRby1` keeps the real Rby1 features and capture path but never opens a gRPC
-connection, camera or gripper. `MockTeleop` produces joint targets for the record loop.
+connection, camera or gripper. `MockTeleop` produces joint targets for the record loop. `MockHoldRby1` and `MockLeader`
+stand in for the RL executor's robot and leader arm.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import numpy as np
 from lerobot.teleoperators.teleoperator import Teleoperator
 from lerobot_robot_rby1.config_rby1 import READY_LEFT, READY_RIGHT
 
+from .hold_rby1 import HoldRby1
 from .recording_rby1 import RecordingRby1
 
 
@@ -146,3 +148,66 @@ class MockTeleop(Teleoperator):
 
     def disconnect(self) -> None:
         self._connected = False
+
+
+class MockHoldRby1(HoldRby1, MockRecordingRby1):
+    """HoldRby1 without a robot: commands set the mock joints, stops are recorded.
+
+    `holds` lists every stop target so tests can see the software stop. Torque
+    noise comes from MockRecordingRby1 (about 2 Nm, current = torque / 0.1).
+    """
+
+    def __init__(self, config: Any, **timing: float) -> None:
+        super().__init__(config, **timing)
+        self.holds: list[np.ndarray] = []
+        self.ready_moves = 0
+        self.ramp_restarts = 0
+
+    def set_pose(self, right=None, left=None, grippers=None) -> None:
+        for side, values in (("right", right), ("left", left)):
+            if values is not None:
+                self._mock_cmd.update({f"{side}_arm_{i}": float(v) for i, v in enumerate(values)})
+        if grippers is not None:
+            self._mock_cmd.update(right_gripper_0=float(grippers[0]), left_gripper_0=float(grippers[1]))
+
+    def _arms(self) -> np.ndarray:
+        return np.r_[
+            [self._mock_cmd.get(f"right_arm_{i}", READY_RIGHT[i]) for i in range(7)],
+            [self._mock_cmd.get(f"left_arm_{i}", READY_LEFT[i]) for i in range(7)],
+        ]
+
+    def hold_here(self) -> np.ndarray:
+        return self.hold_target(self._arms())
+
+    def hold_target(self, arms: np.ndarray) -> np.ndarray:
+        arms = np.asarray(arms, dtype=float)
+        self.set_pose(arms[:7], arms[7:])
+        self.holds.append(arms.copy())
+        return arms
+
+    def move_to_ready_pose(self, minimum_time: float = 5.0, **_: Any) -> None:
+        self.set_pose(READY_RIGHT, READY_LEFT)
+        self.ready_moves += 1
+
+    def restart_ramp(self) -> None:
+        self.ramp_restarts += 1
+
+    def controller_ok(self) -> bool:
+        return True
+
+
+class MockLeader:
+    """Leader arm stand-in: a fixed pose that the reset sync reaches immediately."""
+
+    def __init__(self, action: dict[str, float]) -> None:
+        self.action = dict(action)
+        self.resets = 0
+
+    def request_reset(self) -> None:
+        self.resets += 1
+
+    def is_reset_complete(self) -> bool:
+        return True
+
+    def get_action(self) -> dict[str, float]:
+        return dict(self.action)

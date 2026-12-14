@@ -9,6 +9,25 @@ from .episode_runner import collect
 from .pi05_client import ChunkPolicy
 
 
+class _BaseOnly:
+    """Stand-in learner for base_only before any RL checkpoint exists. Never acts."""
+
+    updates = 0
+
+    def __init__(self):
+        from ..rl.learner import LearnerConfig
+
+        self.config = LearnerConfig()
+
+
+def load_policy(checkpoint, device="cpu"):
+    """Full learner checkpoint or actor snapshot -> (learner, checkpoint dict)."""
+    from ..rl.learner import Learner
+
+    data = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    return Learner.from_state_dict(data["learner"], device=device), data
+
+
 def run_attempt(
     env,
     model,
@@ -25,30 +44,38 @@ def run_attempt(
     device="cpu",
     max_steps=450,
     rule=None,
+    episode_id=None,
 ):
     """Load only at an episode boundary. Save one atomic NPZ unless marked invalid.
 
-    Supply a new file name for each attempt. Held-out evaluation files are not
-    accepted by the trainer. Production device setup and resets belong to env.
+    Supply a new file name for each attempt, or output=None to let the caller
+    confirm the label and save. base_only may run without a checkpoint (π0.5
+    evaluation before any RL). Held-out evaluation files are not accepted by
+    the trainer. Production device setup and resets belong to env.
     """
-    output = Path(output)
-    if output.suffix != ".npz" or output.exists() or output.is_symlink():
-        raise ValueError("Expected a new .npz path")
+    if output is not None:
+        output = Path(output)
+        if output.suffix != ".npz" or output.exists() or output.is_symlink():
+            raise ValueError("Expected a new .npz path")
     if mode not in ("train", "base_only", "eval"):
         raise ValueError("Unknown session mode")
-    data = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    ckpt_id, calibration_id = data["setup"]
-    if calibration_id != port.id or env.is_mock is not data["synthetic"]:
-        raise ValueError("Calibration or mock flag differs from checkpoint")
-    if not data["synthetic"] and data["task"] != prompt:
-        raise ValueError("Task prompt differs from the demonstration prompt")
+    if checkpoint is None:
+        if mode != "base_only":
+            raise ValueError("Only base_only runs without a learner checkpoint")
+        agent, ckpt_id = _BaseOnly(), getattr(infer, "checkpoint_id", "")
+        if not ckpt_id:
+            raise ValueError("base_only needs a checkpoint-bound π0.5 client")
+    else:
+        agent, data = load_policy(checkpoint, device)
+        ckpt_id, calibration_id = data["setup"]
+        if calibration_id != port.id or env.is_mock is not data["synthetic"]:
+            raise ValueError("Calibration or mock flag differs from checkpoint")
+        if not data["synthetic"] and data["task"] != prompt:
+            raise ValueError("Task prompt differs from the demonstration prompt")
+        if mode == "train":
+            mode = "warmup" if data["steps"] < data["schedule"]["learning_starts"] else "explore"
     if real and (env.is_mock or infer.checkpoint_id != ckpt_id):
         raise ValueError("Frozen π0.5 checkpoint mismatch")
-    if mode == "train":
-        mode = "warmup" if data["steps"] < data["schedule"]["learning_starts"] else "explore"
-    from ..rl.learner import Learner
-
-    agent = Learner.from_state_dict(data["learner"], device=device)
     policy = ChunkPolicy(infer, prompt)
     ep = collect(
         env,
@@ -57,7 +84,7 @@ def run_attempt(
         model,
         port,
         limits,
-        episode_id=output.stem,
+        episode_id=episode_id or (output.stem if output is not None else f"attempt_{seed}"),
         checkpoint_id=ckpt_id,
         max_steps=max_steps,
         mode=mode,
@@ -65,7 +92,7 @@ def run_attempt(
         real=real,
         rng=np.random.default_rng(seed),
     )
-    if ep is not None:
+    if ep is not None and output is not None:
         ep.save(output)
     return ep
 
@@ -104,7 +131,6 @@ class FullTaskPreview:
         base = self.policy.action(obs.state, obs.images)
         if not active or self.actor is None:
             return base, base.copy(), np.zeros(3, np.float32)
-        command, dx = self.actor.act(
-            obs.state, base, wrist(obs.images), *self.model.features(obs.q, base, self.port), mode="eval"
-        )
+        features = self.model.features(obs.q, base, self.port, self.actor.config.rotation_axes)
+        command, dx = self.actor.act(obs.state, base, wrist(obs.images), *features, mode="eval")
         return base, command, dx

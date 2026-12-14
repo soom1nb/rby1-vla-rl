@@ -23,7 +23,6 @@ class Observation:
     current: np.ndarray
     # Monotonic acquisition time of the oldest input, including the cameras.
     timestamp: float
-    deadman: bool
 
 
 class Environment(Protocol):
@@ -87,6 +86,7 @@ def collect(
     gate = StageDetector(rule)
     rows, applied, offsets = [], [], []
     version = learner.updates
+    axes, limit = learner.config.rotation_axes, np.array(learner.config.scale)
     stamp = -np.inf
 
     def feedback(sample, previous, sent):
@@ -137,16 +137,17 @@ def collect(
                 np.array(obs.state, copy=True),
                 base,
                 wrist(obs.images),
-                *model.features(obs.q, base, port),
+                *model.features(obs.q, base, port, axes),
             )
             if mode == "base_only":
-                proposal, dx = base.copy(), np.zeros(3, np.float32)
+                proposal, dx = base.copy(), np.zeros(len(limit), np.float32)
             else:
                 proposal, dx = learner.act(*row, mode=mode, rng=rng)
             if (
                 not np.array_equal(proposal[:7], base[:7])
                 or not np.array_equal(proposal[14:], base[14:])
-                or np.any(np.abs(dx) > np.array(learner.config.action_scale) + 1e-8)
+                or np.shape(dx) != limit.shape
+                or np.any(np.abs(dx) > limit + 1e-8)
                 or np.max(np.abs(proposal[7:14] - base[7:14])) > learner.config.clip_q + 1e-6
             ):
                 raise Rejected("invalid residual")
@@ -203,7 +204,7 @@ def collect(
         env.stop()
     # No extra inference/command after stop. At terminal discount=0, the last
     # base is only a placeholder. Use the actual final pre-reset observation.
-    rows.append((obs.state, base, wrist(obs.images), *model.features(obs.q, base, port)))
+    rows.append((obs.state, base, wrist(obs.images), *model.features(obs.q, base, port, axes)))
     states, bases, images, poses, inverses, rotations = map(np.stack, zip(*rows, strict=True))
     reward = np.zeros(len(applied), np.float32)
     reward[-1] = outcome == "success"

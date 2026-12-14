@@ -11,7 +11,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .replay import OBS_SHAPES, Episode, check_rotation, finite_array
+from .replay import OBS_SHAPES, Episode, check_rotation, finite_array, obs_shapes
 
 LEFT = slice(7, 14)
 # Pose-error z-score floors: 1 mm on port XYZ, 0.01 rad on the rotation vector.
@@ -38,6 +38,10 @@ class LearnerConfig:
     noise_clip: float = 1.5
     exploration_noise: float = 0.25
     warmup_scale: float = 0.5
+    # Optional wrist correction about port axes (0=x, 1=y, 2=z), off by
+    # default. Limits in radians must be set explicitly (docs/07 §2-1).
+    rotation_axes: tuple[int, ...] = ()
+    rotation_scale: tuple[float, ...] = ()
 
     def __post_init__(self):
         sizes = (self.hidden_dim, self.embed_dim, self.ensemble_size, self.subset_size, self.policy_delay)
@@ -57,6 +61,30 @@ class LearnerConfig:
         if (scale <= 0).any() or not 0 <= self.warmup_scale <= 1:
             raise ValueError("Expected positive XYZ scales and a warmup fraction in [0, 1]")
         object.__setattr__(self, "action_scale", tuple(map(float, self.action_scale)))
+        axes, limits = tuple(self.rotation_axes), tuple(self.rotation_scale)
+        if (
+            len(axes) > 2
+            or len(set(axes)) != len(axes)
+            or any(type(a) is not int or a not in (0, 1, 2) for a in axes)
+            or len(limits) != len(axes)
+            or any(not isfinite(x) or x <= 0 for x in limits)
+        ):
+            raise ValueError("Rotation residual needs up to two distinct port axes, each with a positive limit")
+        object.__setattr__(self, "rotation_axes", axes)
+        object.__setattr__(self, "rotation_scale", tuple(map(float, limits)))
+
+    @property
+    def width(self) -> int:
+        return 3 + len(self.rotation_axes)
+
+    @property
+    def scale(self) -> tuple[float, ...]:
+        """Per-output limit: XYZ metres, then rotation radians."""
+        return self.action_scale + self.rotation_scale
+
+    @property
+    def output_names(self) -> list[str]:
+        return [*"xyz", *(f"r{'xyz'[a]}" for a in self.rotation_axes)]
 
 
 @dataclass(frozen=True)
@@ -111,23 +139,30 @@ class Statistics:
 def _compose(
     base: Tensor, jpinv: Tensor, rotation: Tensor, dx: Tensor, clip_q: float
 ) -> tuple[Tensor, Tensor]:
-    """Shared differentiable execution, actor-loss and target-action path."""
-    dq = (jpinv @ (rotation @ dx.unsqueeze(-1))).squeeze(-1)
+    """Shared differentiable execution, actor-loss and target-action path.
+
+    Columns 0:3 of jpinv take the port XYZ rotated into the EE frame. Optional
+    rotation columns take port-axis angles as they are.
+    """
+    dq = (jpinv[..., :3] @ (rotation @ dx[..., :3].unsqueeze(-1))).squeeze(-1)
+    if dx.shape[-1] > 3:
+        dq = dq + (jpinv[..., 3:] @ dx[..., 3:].unsqueeze(-1)).squeeze(-1)
     left = base[..., LEFT] + dq.clamp(-clip_q, clip_q)
     return torch.cat([base[..., :7], left, base[..., 14:]], dim=-1), dq
 
 
 def compose_action(base, jpinv, rotation, dx_res, clip_q: float) -> np.ndarray:
-    """Apply one bounded translation correction, preserving the other nine channels."""
+    """Apply one bounded left-arm correction, preserving the other nine channels."""
     if not isfinite(clip_q) or clip_q <= 0:
         raise ValueError("Expected a positive finite clip_q")
     rotation = finite_array(rotation, (3, 3), "rotation")
     check_rotation(rotation)
+    width = np.shape(dx_res)[-1] if np.ndim(dx_res) == 1 else 0
     values = (
         finite_array(base, (16,), "base"),
-        finite_array(jpinv, (7, 3), "jpinv"),
+        finite_array(jpinv, obs_shapes(width)["jpinv"], "jpinv"),
         rotation,
-        finite_array(dx_res, (3,), "dx_res"),
+        finite_array(dx_res, (width,), "dx_res"),
     )
     command, raw = _compose(*(torch.tensor(v) for v in values), clip_q)
     if not (torch.isfinite(command).all() and torch.isfinite(raw).all()):
@@ -223,13 +258,14 @@ class Learner:
         self.config = config
         self.device = torch.device(device)
         self.updates = self.warmup_updates = 0
+        self.inference_only = False
         self._set_stats(stats if stats is not None else Statistics())
-        self._scale = torch.tensor(config.action_scale, dtype=torch.float32, device=self.device)
+        self._scale = torch.tensor(config.scale, dtype=torch.float32, device=self.device)
         # Wrist embedding + standardized state + standardized pose error
         # + the frozen policy's current absolute command, normalized.
         inputs = config.embed_dim + 16 + 6 + 16
         self.encoder = _Vision(config.embed_dim).to(self.device)
-        self.actor = _mlp(inputs, config.hidden_dim, 3).to(self.device)
+        self.actor = _mlp(inputs, config.hidden_dim, config.width).to(self.device)
         nn.init.zeros_(self.actor[-1].weight)
         nn.init.zeros_(self.actor[-1].bias)
         self.critics = _Critics(inputs, config).to(self.device)
@@ -275,7 +311,7 @@ class Learner:
 
     @torch.inference_mode()
     def act(self, state, base, images, pose_error, jpinv, rotation, *, mode="eval", rng=None):
-        """Return (proposed 16D command, XYZ in metres). The caller gates insertion.
+        """Return (proposed 16D command, XYZ metres [+ rotation rad]). The caller gates insertion.
 
         Store the post-safety command in Episode.action. No command is sent here.
         """
@@ -291,13 +327,13 @@ class Learner:
         if image.shape != OBS_SHAPES["images"] or image.dtype != np.uint8:
             raise ValueError("Expected left wrist RGB uint8 [3, 84, 84]")
         if mode == "warmup":
-            unit = rng.uniform(-cfg.warmup_scale, cfg.warmup_scale, size=3)
+            unit = rng.uniform(-cfg.warmup_scale, cfg.warmup_scale, size=cfg.width)
         else:
             x = self._features(obs, nominal, pose, image[None])
             unit = self.actor(x).tanh()[0].cpu().numpy()
             if mode == "explore":
-                unit = unit + rng.normal(0, cfg.exploration_noise, size=3)
-        dx = np.clip(unit, -1.0, 1.0).astype(np.float32) * np.asarray(cfg.action_scale, np.float32)
+                unit = unit + rng.normal(0, cfg.exploration_noise, size=cfg.width)
+        dx = np.clip(unit, -1.0, 1.0).astype(np.float32) * np.asarray(cfg.scale, np.float32)
         return compose_action(base, jpinv, rotation, dx, cfg.clip_q), dx
 
     def _policy_action(self, x: Tensor, base: Tensor, jpinv: Tensor, rotation: Tensor, *, target=False):
@@ -313,7 +349,7 @@ class Learner:
 
     def _inputs(self, batch: dict, n: int, prefix: str = "") -> tuple[Tensor, ...]:
         arrays = {}
-        for name, shape in OBS_SHAPES.items():
+        for name, shape in obs_shapes(self.config.width).items():
             if name != "images":
                 key = prefix + name
                 arrays[name] = self._tensor(batch[key], (n, *shape), key)
@@ -337,6 +373,8 @@ class Learner:
 
     def update(self, batch: dict[str, np.ndarray], critic_only: bool = False) -> dict[str, float]:
         """All heads regress actual left commands. Only the critic trains the encoder."""
+        if self.inference_only:
+            raise RuntimeError("An actor snapshot cannot be trained")
         n = len(batch["state"])
         if not n:
             raise ValueError("Empty batch")
@@ -384,7 +422,8 @@ class Learner:
                 saturation=((dx / self._scale) > 0.95).float().mean().item(),
                 clip_q_count=float((raw_dq > self.config.clip_q).sum().item()),
             )
-            for axis, mean, maximum in zip("xyz", dx.mean(0).tolist(), dx.amax(0).tolist(), strict=True):
+            names = self.config.output_names
+            for axis, mean, maximum in zip(names, dx.mean(0).tolist(), dx.amax(0).tolist(), strict=True):
                 metrics[f"dx_{axis}_mean"] = mean
                 metrics[f"dx_{axis}_max"] = maximum
             for i, value in enumerate(raw_dq.amax(0).tolist()):
@@ -425,6 +464,31 @@ class Learner:
 
     @classmethod
     def from_state_dict(cls, data: dict, device: str = "cpu") -> "Learner":
+        if data.get("actor_only"):
+            return cls.from_actor_state(data, device)
         learner = cls(LearnerConfig(**data["config"]), device)
         learner.load_state_dict(data)
+        return learner
+
+    def actor_state_dict(self) -> dict:
+        """What the executor needs to act: about 7 MB instead of the full learner."""
+        return {
+            "actor_only": True,
+            "config": asdict(self.config),
+            "stats": asdict(self.stats),
+            "updates": self.updates,
+            "warmup_updates": self.warmup_updates,
+            "actor": self.actor.state_dict(),
+            "encoder": self.encoder.state_dict(),
+        }
+
+    @classmethod
+    def from_actor_state(cls, data: dict, device: str = "cpu") -> "Learner":
+        if set(data["stats"]) != {f.name for f in fields(Statistics)}:
+            raise ValueError("Checkpoint normalization format differs. Retrain from the demos")
+        learner = cls(LearnerConfig(**data["config"]), device, Statistics(**data["stats"]))
+        learner.actor.load_state_dict(data["actor"])
+        learner.encoder.load_state_dict(data["encoder"])
+        learner.updates, learner.warmup_updates = int(data["updates"]), int(data["warmup_updates"])
+        learner.inference_only = True
         return learner
