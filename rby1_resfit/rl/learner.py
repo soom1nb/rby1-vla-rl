@@ -1,0 +1,400 @@
+"""ResFiT over frozen pi0.5 targets. All corrections are in port metres."""
+
+from collections.abc import Iterable
+from copy import deepcopy
+from dataclasses import asdict, dataclass
+from itertools import chain
+from math import isfinite
+
+import numpy as np
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from .replay import OBS_SHAPES, Episode, check_rotation, finite_array
+
+LEFT = slice(7, 14)
+
+
+@dataclass(frozen=True)
+class LearnerConfig:
+    # Design defaults in docs/07, not calibrated hardware parameters.
+    action_scale: tuple[float, float, float] = (0.002, 0.002, 0.003)
+    clip_q: float = 0.02
+    gamma: float = 0.995
+    hidden_dim: int = 1024
+    embed_dim: int = 128
+    ensemble_size: int = 10
+    subset_size: int = 2
+    policy_delay: int = 4
+    tau: float = 0.005
+    actor_lr: float = 5e-6
+    critic_lr: float = 1e-4
+    # Express all noise scales as fractions of the per-axis action scale.
+    target_noise: float = 0.25
+    noise_clip: float = 1.5
+    exploration_noise: float = 0.25
+    warmup_scale: float = 0.5
+
+    def __post_init__(self):
+        sizes = (self.hidden_dim, self.embed_dim, self.ensemble_size, self.subset_size, self.policy_delay)
+        if any(type(size) is not int or size < 1 for size in sizes) or self.embed_dim % 4:
+            raise ValueError("Expected positive sizes and embed_dim divisible by four")
+        if not 0 <= self.gamma <= 1 or not 0 < self.tau <= 1:
+            raise ValueError("Expected gamma in [0, 1] and tau in (0, 1]")
+        if self.subset_size > self.ensemble_size:
+            raise ValueError("Target subset exceeds the critic ensemble")
+        if any(not isfinite(x) or x <= 0 for x in (self.actor_lr, self.critic_lr, self.clip_q)):
+            raise ValueError("Learning rates and clip_q must be positive and finite")
+        if any(
+            not isfinite(x) or x < 0 for x in (self.target_noise, self.noise_clip, self.exploration_noise)
+        ):
+            raise ValueError("Noise parameters must be finite and nonnegative")
+        scale = finite_array(self.action_scale, (3,), "action_scale")
+        if (scale <= 0).any() or not 0 <= self.warmup_scale <= 1:
+            raise ValueError("Expected positive XYZ scales and a warmup fraction in [0, 1]")
+        object.__setattr__(self, "action_scale", tuple(map(float, self.action_scale)))
+
+
+@dataclass(frozen=True)
+class Statistics:
+    """Frozen state z-scores and shared command ranges from successful demos."""
+
+    state_mean: tuple[float, ...] = (0.0,) * 16
+    state_std: tuple[float, ...] = (1.0,) * 16
+    action_center: tuple[float, ...] = (0.0,) * 16
+    action_half_range: tuple[float, ...] = (1.0,) * 16
+
+    def __post_init__(self):
+        for name in ("state_mean", "state_std", "action_center", "action_half_range"):
+            arr = finite_array(getattr(self, name), (16,), name)
+            if name in ("state_std", "action_half_range") and (arr <= 0).any():
+                raise ValueError(f"{name} must be positive")
+            object.__setattr__(self, name, tuple(arr.tolist()))
+
+    @classmethod
+    def fit(cls, demos: Iterable[Episode]) -> "Statistics":
+        # Accumulate only vectors, never camera sequences. Base and commanded
+        # angles must share units and scaling in both supervised and RL data.
+        states, actions = [], []
+        setups = set()
+        for ep in demos:
+            if not ep.reward[-1]:
+                raise ValueError("Normalization requires successful demonstrations")
+            setups.add((ep.checkpoint_id, ep.calibration_id))
+            states.append(ep.state[:-1])
+            actions.extend((ep.action, ep.base[:-1]))
+        if len(setups) != 1:
+            raise ValueError("Expected demonstrations from a single checkpoint and calibration")
+        s = np.concatenate(states).astype(np.float64)
+        a = np.concatenate(actions).astype(np.float64)
+        low, high = a.min(0), a.max(0)
+        # Range and std floors keep stationary channels (e.g. grippers) finite.
+        return cls(s.mean(0), s.std(0).clip(min=0.1), (high + low) / 2, ((high - low) / 2).clip(min=0.05))
+
+
+def _compose(
+    base: Tensor, jpinv: Tensor, rotation: Tensor, dx: Tensor, clip_q: float
+) -> tuple[Tensor, Tensor]:
+    """Shared differentiable execution, actor-loss and target-action path."""
+    dq = (jpinv @ (rotation @ dx.unsqueeze(-1))).squeeze(-1)
+    left = base[..., LEFT] + dq.clamp(-clip_q, clip_q)
+    return torch.cat([base[..., :7], left, base[..., 14:]], dim=-1), dq
+
+
+def compose_action(base, jpinv, rotation, dx_res, clip_q: float) -> np.ndarray:
+    """Apply one bounded translation correction, preserving the other nine channels."""
+    if not isfinite(clip_q) or clip_q <= 0:
+        raise ValueError("Expected a positive finite clip_q")
+    rotation = finite_array(rotation, (3, 3), "rotation")
+    check_rotation(rotation)
+    values = (
+        finite_array(base, (16,), "base"),
+        finite_array(jpinv, (7, 3), "jpinv"),
+        rotation,
+        finite_array(dx_res, (3,), "dx_res"),
+    )
+    command, raw = _compose(*(torch.tensor(v) for v in values), clip_q)
+    if not (torch.isfinite(command).all() and torch.isfinite(raw).all()):
+        raise FloatingPointError("Non-finite joint correction")
+    return command.numpy()
+
+
+def _random_shift(rgb: Tensor, pad: int = 4) -> Tensor:
+    """DrQ augmentation with an independent replicated-edge crop per frame."""
+    n, _, h, w = rgb.shape
+    padded = F.pad(rgb, (pad,) * 4, mode="replicate")
+    crops = padded.unfold(2, h, 1).unfold(3, w, 1)
+    rows, cols = torch.randint(2 * pad + 1, (2, n), device=rgb.device)
+    return crops[torch.arange(n, device=rgb.device), :, rows, cols]
+
+
+class _Vision(nn.Module):
+    """Shallow ViT with the 84 -> 20 -> 9 spatial layout of MinViT."""
+
+    def __init__(self, width: int):
+        super().__init__()
+        self.patchify = nn.Sequential(
+            nn.Conv2d(3, width, 8, stride=4), nn.ReLU(), nn.Conv2d(width, width, 3, stride=2)
+        )
+        self.position = nn.Parameter(torch.randn(1, 9 * 9, width) * 0.02)
+        self.block = nn.TransformerEncoderLayer(
+            width,
+            nhead=4,
+            dim_feedforward=4 * width,
+            activation="gelu",
+            dropout=0.0,
+            batch_first=True,
+            norm_first=True,
+        )
+        self.norm = nn.LayerNorm(width)
+
+    def forward(self, images: Tensor, augment: bool) -> Tensor:
+        rgb = images.float() / 255.0 - 0.5
+        if augment:
+            rgb = _random_shift(rgb)
+        tokens = self.patchify(rgb).flatten(2).transpose(1, 2)
+        return self.norm(self.block(tokens + self.position)).mean(1)
+
+
+def _mlp(inputs: int, hidden: int, outputs: int) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Linear(inputs, hidden),
+        nn.LayerNorm(hidden),
+        nn.SiLU(),
+        nn.Linear(hidden, hidden),
+        nn.LayerNorm(hidden),
+        nn.SiLU(),
+        nn.Linear(hidden, outputs),
+    )
+
+
+class _Critics(nn.Module):
+    def __init__(self, inputs: int, cfg: LearnerConfig):
+        super().__init__()
+        self.trunk = nn.Sequential(
+            nn.Linear(inputs + 7, cfg.embed_dim), nn.LayerNorm(cfg.embed_dim), nn.SiLU()
+        )
+        self.heads = nn.ModuleList(_mlp(cfg.embed_dim, cfg.hidden_dim, 1) for _ in range(cfg.ensemble_size))
+
+    def forward(self, features: Tensor, left_command: Tensor, indices=None) -> Tensor:
+        h = self.trunk(torch.cat([features, left_command], dim=-1))
+        if indices is None:
+            indices = range(len(self.heads))
+        return torch.stack([self.heads[i](h).squeeze(-1) for i in indices])
+
+
+@torch.no_grad()
+def _polyak(source: nn.Module, target: nn.Module, tau: float) -> None:
+    for src, dst in zip(source.parameters(), target.parameters(), strict=True):
+        dst.lerp_(src, tau)
+
+
+class Learner:
+    """One update equals one critic step. The caller controls UTD and replay."""
+
+    def __init__(self, config: LearnerConfig, device: str = "cpu", stats: Statistics | None = None):
+        self.config = config
+        self.device = torch.device(device)
+        self.updates = self.warmup_updates = 0
+        self._set_stats(stats if stats is not None else Statistics())
+        self._scale = torch.tensor(config.action_scale, dtype=torch.float32, device=self.device)
+        # Wrist embedding + standardized state + pose error (metres, radians)
+        # + the frozen policy's current absolute command, normalized.
+        inputs = config.embed_dim + 16 + 6 + 16
+        self.encoder = _Vision(config.embed_dim).to(self.device)
+        self.actor = _mlp(inputs, config.hidden_dim, 3).to(self.device)
+        nn.init.zeros_(self.actor[-1].weight)
+        nn.init.zeros_(self.actor[-1].bias)
+        self.critics = _Critics(inputs, config).to(self.device)
+        self.target_actor = deepcopy(self.actor).requires_grad_(False).eval()
+        self.target_critics = deepcopy(self.critics).requires_grad_(False).eval()
+        self.target_encoder = deepcopy(self.encoder).requires_grad_(False).eval()
+        self.actor_opt = torch.optim.Adam(self.actor.parameters(), lr=config.actor_lr)
+        self.critic_opt = torch.optim.Adam(
+            chain(self.critics.parameters(), self.encoder.parameters()), lr=config.critic_lr
+        )
+
+    def _set_stats(self, stats: Statistics) -> None:
+        self.stats = stats
+        self._norm = {
+            k: torch.tensor(v, dtype=torch.float32, device=self.device) for k, v in asdict(stats).items()
+        }
+
+    def _normalize_action(self, command: Tensor) -> Tensor:
+        return ((command - self._norm["action_center"]) / self._norm["action_half_range"]).clamp(-1, 1)
+
+    def _tensor(self, data, shape: tuple, name: str) -> Tensor:
+        values = finite_array(data, shape, name)
+        return torch.as_tensor(np.require(values, requirements=["C", "W"]), device=self.device)
+
+    def _features(
+        self,
+        state: Tensor,
+        base: Tensor,
+        pose: Tensor,
+        images: np.ndarray,
+        *,
+        target: bool = False,
+        augment: bool = False,
+    ) -> Tensor:
+        shape = (len(state), *OBS_SHAPES["images"])
+        if images.shape != shape or images.dtype != np.uint8:
+            raise ValueError(f"Expected uint8 left wrist RGB {shape}")
+        pixels = torch.as_tensor(np.require(images, requirements=["C", "W"]), device=self.device)
+        encoder = self.target_encoder if target else self.encoder
+        normalized = (state - self._norm["state_mean"]) / self._norm["state_std"]
+        return torch.cat([encoder(pixels, augment), normalized, pose, self._normalize_action(base)], dim=1)
+
+    @torch.inference_mode()
+    def act(self, state, base, images, pose_error, jpinv, rotation, *, mode="eval", rng=None):
+        """Return (proposed 16D command, XYZ in metres). The caller gates insertion.
+
+        Store the post-safety command in Episode.action. No command is sent here.
+        """
+        if mode not in ("eval", "warmup", "explore"):
+            raise ValueError("mode must be eval, warmup or explore")
+        if mode != "eval" and rng is None:
+            raise ValueError("Stochastic modes require an explicit numpy Generator")
+        cfg = self.config
+        obs = self._tensor(state, (16,), "state")[None]
+        nominal = self._tensor(base, (16,), "base")[None]
+        pose = self._tensor(pose_error, (6,), "pose_error")[None]
+        image = np.asarray(images)
+        if image.shape != OBS_SHAPES["images"] or image.dtype != np.uint8:
+            raise ValueError("Expected left wrist RGB uint8 [3, 84, 84]")
+        if mode == "warmup":
+            unit = rng.uniform(-cfg.warmup_scale, cfg.warmup_scale, size=3)
+        else:
+            x = self._features(obs, nominal, pose, image[None])
+            unit = self.actor(x).tanh()[0].cpu().numpy()
+            if mode == "explore":
+                unit = unit + rng.normal(0, cfg.exploration_noise, size=3)
+        dx = np.clip(unit, -1.0, 1.0).astype(np.float32) * np.asarray(cfg.action_scale, np.float32)
+        return compose_action(base, jpinv, rotation, dx, cfg.clip_q), dx
+
+    def _policy_action(self, x: Tensor, base: Tensor, jpinv: Tensor, rotation: Tensor, *, target=False):
+        policy = self.target_actor if target else self.actor
+        unit = policy(x).tanh()
+        if target and self.config.target_noise:
+            noise = torch.randn_like(unit) * self.config.target_noise
+            limit = self.config.noise_clip
+            unit = (unit + noise.clamp(-limit, limit)).clamp(-1.0, 1.0)
+        dx = unit * self._scale
+        command, raw_dq = _compose(base, jpinv, rotation, dx, self.config.clip_q)
+        return self._normalize_action(command)[:, LEFT], dx, raw_dq
+
+    def _inputs(self, batch: dict, n: int, prefix: str = "") -> tuple[Tensor, ...]:
+        arrays = {}
+        for name, shape in OBS_SHAPES.items():
+            if name != "images":
+                key = prefix + name
+                arrays[name] = self._tensor(batch[key], (n, *shape), key)
+        x = self._features(
+            arrays["state"],
+            arrays["base"],
+            arrays["pose_error"],
+            batch[prefix + "images"],
+            target=bool(prefix),
+            augment=True,
+        )
+        return x, arrays["base"], arrays["jpinv"], arrays["rotation"]
+
+    @torch.no_grad()
+    def _target(self, batch: dict, reward: Tensor, discount: Tensor) -> Tensor:
+        inputs = self._inputs(batch, len(reward), "next_")
+        left, _, _ = self._policy_action(*inputs, target=True)
+        subset = torch.randperm(self.config.ensemble_size)[: self.config.subset_size].tolist()
+        q = self.target_critics(inputs[0], left, subset)
+        return reward + discount * q.amin(dim=0)
+
+    def update(self, batch: dict[str, np.ndarray], critic_only: bool = False) -> dict[str, float]:
+        """All heads regress actual left commands. Only the critic trains the encoder."""
+        n = len(batch["state"])
+        if not n:
+            raise ValueError("Empty batch")
+        action = self._tensor(batch["action"], (n, 16), "action")
+        reward = self._tensor(batch["reward"], (n,), "reward")
+        discount = self._tensor(batch["discount"], (n,), "discount")
+        if torch.any((discount < 0) | (discount > 1)):
+            raise ValueError("Bootstrap discount must lie in [0, 1]")
+        y = self._target(batch, reward, discount)
+        x, base, jpinv, rotation = self._inputs(batch, n)
+        values = self.critics(x, self._normalize_action(action)[:, LEFT])
+        loss = F.mse_loss(values, y.expand_as(values))
+        self.critic_opt.zero_grad(set_to_none=True)
+        loss.backward()
+        nn.utils.clip_grad_norm_(
+            chain(self.critics.parameters(), self.encoder.parameters()), 1.0, error_if_nonfinite=True
+        )
+        self.critic_opt.step()
+        _polyak(self.critics, self.target_critics, self.config.tau)
+        _polyak(self.encoder, self.target_encoder, self.config.tau)
+        self.updates += 1
+        metrics = {
+            "critic_loss": loss.item(),
+            "q_mean": values.detach().mean().item(),
+            "q_std": values.detach().std(0, unbiased=False).mean().item(),
+            "target_mean": y.mean().item(),
+        }
+        if critic_only:
+            self.warmup_updates += 1
+        elif (self.updates - self.warmup_updates) % self.config.policy_delay == 0:
+            # The actor maximizes the ensemble mean through J+, rotation and
+            # both clipping stages. Freeze the encoder and critic gradients.
+            x = x.detach()
+            left, dx, raw_dq = self._policy_action(x, base, jpinv, rotation)
+            actor_loss = -self.critics(x, left).mean()
+            self.actor_opt.zero_grad(set_to_none=True)
+            actor_loss.backward(inputs=tuple(self.actor.parameters()))
+            nn.utils.clip_grad_norm_(self.actor.parameters(), 1.0, error_if_nonfinite=True)
+            self.actor_opt.step()
+            _polyak(self.actor, self.target_actor, self.config.tau)
+            dx = dx.detach().abs()
+            raw_dq = raw_dq.detach().abs()
+            metrics.update(
+                actor_loss=actor_loss.item(),
+                saturation=((dx / self._scale) > 0.95).float().mean().item(),
+                clip_q_count=float((raw_dq > self.config.clip_q).sum().item()),
+            )
+            for axis, mean, maximum in zip("xyz", dx.mean(0).tolist(), dx.amax(0).tolist(), strict=True):
+                metrics[f"dx_{axis}_mean"] = mean
+                metrics[f"dx_{axis}_max"] = maximum
+            for i, value in enumerate(raw_dq.amax(0).tolist()):
+                metrics[f"dq_{i}_max"] = value
+        return metrics
+
+    _checkpoint_keys = (
+        "actor",
+        "critics",
+        "encoder",
+        "target_actor",
+        "target_critics",
+        "target_encoder",
+        "actor_opt",
+        "critic_opt",
+    )
+
+    def state_dict(self) -> dict:
+        return {
+            "config": asdict(self.config),
+            "stats": asdict(self.stats),
+            "updates": self.updates,
+            "warmup_updates": self.warmup_updates,
+            **{key: getattr(self, key).state_dict() for key in self._checkpoint_keys},
+        }
+
+    def load_state_dict(self, data: dict) -> None:
+        if data["config"] != asdict(self.config):
+            raise ValueError("Learner config differs from checkpoint")
+        self._set_stats(Statistics(**data["stats"]))
+        for key in self._checkpoint_keys:
+            getattr(self, key).load_state_dict(data[key])
+        self.updates = int(data["updates"])
+        self.warmup_updates = int(data["warmup_updates"])
+
+    @classmethod
+    def from_state_dict(cls, data: dict, device: str = "cpu") -> "Learner":
+        learner = cls(LearnerConfig(**data["config"]), device)
+        learner.load_state_dict(data)
+        return learner

@@ -1,0 +1,361 @@
+"""Regression tests for recording guardrails, final outcomes and pilot screening."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+import yaml
+
+from rby1_resfit.data import edit_stage_meta
+from rby1_resfit.data import record_with_stages as stages
+from rby1_resfit.data.stage_recorder import STATE_FIELDS, StageRecorder
+from rby1_resfit.data.validate_samples import validate_samples
+from rby1_resfit.tools.pilot_report import ee_speed, force
+
+
+class StartupTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = yaml.safe_load(stages.DEFAULT_CONFIG.read_text())
+        self.valid = [
+            "--stage.mode=full",
+            "--stage.mock=true",
+            "--robot.type=rby1",
+            "--teleop.type=rby1_leader_arm",
+            "--dataset.repo_id=local/resfit_mock",
+            "--dataset.push_to_hub=false",
+            "--dataset.fps=30",
+            "--dataset.single_task=" + self.cfg["task_prompt"],
+        ]
+
+    def test_fail_closed_before_importing_hardware(self):
+        for replacement in (
+            [],
+            ["--stage.mock=treu"],
+            ["--stage.mok=true"],
+            ["--stage.mock=false"],
+            ["--stage.mock=true", "--stage.mock=false"],
+            ["--stage.mock"],
+        ):
+            with self.subTest(replacement=replacement), self.assertRaises(SystemExit):
+                stages.main(self.valid[:1] + replacement + self.valid[2:])
+        for option in (
+            "--stage.cameras=cli",
+            "--robot.cameras={}",
+            "--robot.cameras.front.width=1",
+            "--stage.confirm_real=true",
+            "--dataset.push_to_hu=true",
+            "--config_path=override.yaml",
+            "--stage.mode=align_only",
+            "--robot.use_left_arm=false",
+            "--stage.cameras=",
+        ):
+            with self.subTest(option=option), self.assertRaises(SystemExit):
+                stages.main(self.valid + [option])
+        for i, override in (
+            (3, "--teleop.type=keyboard"),
+            (4, "--dataset.repo_id=local/rby1_connector_pilot"),
+            (5, "--dataset.push_to_hub=true"),
+            (6, "--dataset.fps=60"),
+        ):
+            with self.subTest(override=override), self.assertRaises(SystemExit):
+                stages.main(self.valid[:i] + [override] + self.valid[i + 1 :])
+
+    def test_yaml_serial_and_explicit_live_opt_in(self):
+        stage, args = stages.split_args(self.valid)
+        self.assertTrue(stages.validate_options(stage, args, self.cfg))
+        self.assertIn("--robot.cameras=", args[-1])
+        stage, args = stages.split_args(self.valid + ["--robot.address=" + self.cfg["robot"]["address"]])
+        stage.update(mock="false", confirm_real="true")
+        with self.assertRaises(SystemExit):
+            stages.validate_options(stage, args, self.cfg)
+        for name in self.cfg["cameras"]:
+            self.cfg["cameras"][name]["serial"] = "123456"
+        with self.assertRaises(SystemExit):
+            stages.validate_options(stage, args, self.cfg)
+        for i, name in enumerate(self.cfg["cameras"]):
+            self.cfg["cameras"][name]["serial"] = str(123456 + i)
+        self.assertFalse(stages.validate_options(stage, args, self.cfg))
+        del self.cfg["cameras"]["right"]
+        with self.assertRaises(SystemExit):
+            stages.cameras_arg(self.cfg, False)
+
+    def test_live_device_inventory_is_checked_before_robot_probe(self):
+        try:
+            from lerobot_robot_rby1 import model_probe
+        except ImportError as exc:
+            self.skipTest(str(exc))
+        cfg = SimpleNamespace(
+            address="test",
+            connect_timeout_sec=0,
+            cameras={"front": SimpleNamespace(serial_number_or_name="123")},
+        )
+        devices = []
+        rs = SimpleNamespace(
+            context=lambda: SimpleNamespace(query_devices=lambda: devices),
+            camera_info=SimpleNamespace(serial_number="serial"),
+        )
+        with (
+            patch.dict(sys.modules, {"pyrealsense2": rs}),
+            patch.object(model_probe, "detect_model_and_version", return_value=("m", "1.3")) as probe,
+        ):
+            with self.assertRaises(SystemExit):
+                stages.check_live_devices(cfg)
+            probe.assert_not_called()
+            devices.append(SimpleNamespace(get_info=lambda key: "123"))
+            with self.assertRaises(SystemExit):
+                stages.check_live_devices(cfg)
+            probe.return_value = ("m", "1.2")
+            stages.check_live_devices(cfg)
+            self.assertEqual((cfg.model, cfg.version), ("m", "1.2"))
+
+    def test_resume_rejects_mixed_sources_and_orphans(self):
+        with TemporaryDirectory() as folder:
+            ds, meta = Path(folder) / "data", Path(folder) / "meta"
+            (ds / "meta").mkdir(parents=True)
+            (ds / "meta/info.json").write_text(
+                json.dumps(
+                    {
+                        "total_episodes": 1,
+                        "robot_type": "rby1",
+                        "fps": 30,
+                        "codebase_version": "v3.0",
+                    }
+                )
+            )
+            (meta / "episodes").mkdir(parents=True)
+            (meta / "torque").mkdir()
+            (meta / "episodes/episode_000000.json").write_text('{"episode_index":0,"mock":true}')
+            with self.assertRaises(SystemExit):
+                stages.validate_destination(ds, meta, True, {"mock": True})
+            (meta / "torque/episode_000000.npz").touch()
+            with self.assertRaises(SystemExit):
+                stages.validate_destination(ds, meta, True, {"mock": False})
+            stages.validate_destination(ds, meta, True, {"mock": True})
+
+    def test_recorded_command_follows_plugin_clip(self):
+        try:
+            from lerobot_robot_rby1.constants import LEFT_ARM_Q_MAX
+
+            from rby1_resfit.robot.recording_rby1 import COMMAND_KEYS, RecordingRby1
+        except ImportError as exc:
+            self.skipTest(str(exc))
+        # No constructor, SDK session, physical device or connection.
+        robot = object.__new__(RecordingRby1)
+        robot._resfit_obs_count = 17
+        action = dict.fromkeys(COMMAND_KEYS, 0.0)
+        action["left_arm_0"] = 8.0
+        action["left_gripper_0"] = 1.4
+        with patch.object(robot, "_send_command", side_effect=lambda value: value):
+            robot.send_action(action)
+            target = robot.resfit_take_command(COMMAND_KEYS)
+            self.assertAlmostEqual(target[7], LEFT_ARM_Q_MAX[0], places=5)
+            self.assertEqual(target[15], 1.0)
+            with self.assertRaises(RuntimeError):
+                robot.resfit_take_command(COMMAND_KEYS)
+            with self.assertRaises(ValueError):
+                robot.send_action({**action, "left_arm_1": np.nan})
+
+
+class OutcomeTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name)
+        self.record = StageRecorder(self.path, "full", 30, "task", "left", {"mock": True})
+        self.record.say = lambda msg: None
+
+    def episode(self, keys, duration=60, index=0, align=True):
+        r = self.record
+        r.events = {}
+        r.start_loop(recording=True, duration=duration)
+        r.on_add_frame()
+        if align:
+            r.on_key("a")
+        r.on_add_frame()
+        for key in keys:
+            r.on_key(key)
+        r.end_loop()
+        r.finish_save(r.begin_save(index), 2)
+        return json.loads((self.path / f"episodes/episode_{index:06d}.json").read_text())
+
+    def test_success_requires_explicit_confirm_and_valid_transition(self):
+        for i, (keys, outcome) in enumerate(
+            (
+                ("e", "unreviewed"),
+                ("0", "failure"),
+                ("ff1", "failure"),
+                ("1", "success"),
+                ("1q", "aborted"),
+                ("q1", "aborted"),
+                ("q", "aborted"),
+            )
+        ):
+            with self.subTest(keys=keys):
+                meta = self.episode(keys, index=i)
+                self.assertEqual(meta["outcome"], outcome)
+                self.assertEqual(meta["success"], outcome == "success")
+        self.assertFalse(self.episode("1", index=8, align=False)["success"])
+        self.assertEqual(self.episode("", duration=0, index=9)["outcome"], "timeout")
+
+    def test_align_only_gate_skips_setup_and_preserves_indices(self):
+        try:
+            import lerobot_robot_rby1  # noqa: F401
+        except ImportError as exc:
+            self.skipTest(str(exc))
+
+        # Drive the exact installed hooks using in-memory frame and command stubs.
+        class Dataset:
+            num_episodes = 0
+
+            def __init__(self):
+                self.episode_buffer = {"size": 0}
+                self.features = {"action": {"names": []}}
+                self.actions = []
+
+            def add_frame(self, frame):
+                self.actions.append(frame["action"])
+                self.episode_buffer["size"] += 1
+
+            def save_episode(self):
+                self.num_episodes += 1
+
+            def clear_episode_buffer(self):
+                self.episode_buffer = {"size": 0}
+
+        r = StageRecorder(self.path, "align_only", 30, "task", "left", {"mock": False})
+        r.say = lambda msg: None
+        r.robot = SimpleNamespace(resfit_take_command=lambda names: r.robot.call)
+        ds = Dataset()
+
+        def loop(*, dataset, control_time_s):
+            for i in range(20):
+                r.robot.call = i
+                if i == 9:
+                    r.on_key("a")
+                dataset.add_frame({"action": -1})
+            r.on_key("1")
+
+        lr = SimpleNamespace(
+            make_robot_from_config=None,
+            make_teleoperator_from_config=None,
+            main=None,
+            init_keyboard_listener=None,
+            LeRobotDataset=Dataset,
+            record_loop=loop,
+        )
+        with ExitStack() as stack:
+            stages.install_hooks(lr, r, mock=True, stack=stack)
+            lr.record_loop(dataset=ds, control_time_s=10)
+            ds.save_episode()
+            self.assertEqual(ds.actions, list(range(9, 20)))
+            self.assertFalse(r.accept_frame())
+            with self.assertRaises(SystemExit):
+                Dataset().save_episode()
+        self.assertIs(lr.record_loop, loop)
+        meta = json.loads((self.path / "episodes/episode_000000.json").read_text())
+        self.assertEqual(meta["align_start_frame"], 0)
+        self.assertEqual(meta["num_frames"], 11)
+        self.assertTrue(meta["success"])
+        with np.load(self.path / meta["torque_file"]) as data:
+            np.testing.assert_array_equal(data["frame_index"], np.arange(11))
+            np.testing.assert_allclose(data["dataset_timestamp"], np.arange(11) / 30)
+
+    def test_reset_does_not_approve_or_realign_unreviewed_episode(self):
+        r = self.record
+        r.start_loop(recording=True, duration=20)
+        r.on_add_frame()
+        r.on_key("a")
+        r.on_add_frame()
+        r.on_key("e")
+        r.end_loop()
+        r.start_loop(recording=False, duration=20)
+        r.on_key("u")
+        r.on_key("1")
+        ep = r.begin_save(0)
+        self.assertFalse(ep.success)
+        self.assertEqual(ep.align_frame, 0)
+
+    def test_manual_review_and_aborted_lock(self):
+        args = ["edit", "--meta-dir", str(self.path), "--episode", "0", "--success", "true"]
+        self.episode("e")
+        with patch.object(sys, "argv", args), redirect_stdout(io.StringIO()):
+            edit_stage_meta.main()
+        approved = json.loads((self.path / "episodes/episode_000000.json").read_text())
+        self.assertEqual(approved["outcome"], "success")
+        self.assertTrue(approved["success"])
+        self.episode("q", index=1)
+        args[4] = "1"
+        with patch.object(sys, "argv", args), self.assertRaises(SystemExit):
+            edit_stage_meta.main()
+
+
+class PilotTests(unittest.TestCase):
+    def setUp(self):
+        n = 4
+        self.meta = {
+            "episode_index": 0,
+            "mock": False,
+            "success": True,
+            "outcome": "success",
+            "robot_model": "m",
+            "robot_version": "1.2",
+            "demo_type": "full",
+            "keys": [],
+            "fps": 30,
+            "num_frames": n,
+            "align_start_frame": 1,
+            "insert_hand": "left",
+        }
+        self.z = {key: np.zeros((n, 26)) for key in STATE_FIELDS}
+        self.z.update(
+            frame_index=np.arange(n),
+            obs_count=np.arange(1, n + 1),
+            dataset_timestamp=np.arange(n) / 30,
+            state_time=np.arange(n) / 32,
+            obs_wall_time=np.arange(n) / 30,
+            add_frame_wall_time=np.arange(n) / 30,
+            right_arm_idx=np.arange(10, 17),
+            left_arm_idx=np.arange(17, 24),
+        )
+        self.z["position"][:, 17] = np.arange(n) / 32
+        self.z["torque"][:, 17:24] = 8
+
+    def test_candidates_only_use_validated_successes_and_measured_intervals(self):
+        fk = lambda q: q[17:20]
+        items = [(self.meta, self.z)]
+        self.assertAlmostEqual(ee_speed(items, fk)["p99"], 1.0)
+        self.assertEqual(force(items, np.full(26, 12.0))["left"]["candidate_tau_th"], [6.0] * 7)
+        self.assertEqual(force(items, None), {})
+        for reject in (
+            {"mock": True},
+            {"success": False},
+            {"outcome": "aborted"},
+            {"robot_version": "1.3"},
+            {"keys": [{"key": "q"}]},
+        ):
+            items = [({**self.meta, **reject}, self.z)]
+            self.assertEqual(ee_speed(items, fk), {})
+            self.assertEqual(force(items, np.full(26, 12.0)), {})
+
+    def test_missing_repeated_inverted_or_slow_samples(self):
+        for values in (
+            {"position": np.full((4, 26), np.nan)},
+            {"obs_count": np.array([1, 2, 2, 4])},
+            {"state_time": np.array([0, 2, 1, 3])},
+            {"frame_index": np.arange(5)},
+            {"left_arm_idx": np.arange(10, 17)},
+            {"dataset_timestamp": np.arange(4) / 10},
+        ):
+            with self.assertRaises(ValueError):
+                validate_samples(self.meta, {**self.z, **values})
+        slow = {**self.z, "add_frame_wall_time": np.arange(4) / 20}
+        self.assertEqual(force([(self.meta, slow)], np.full(26, 12.0)), {})
