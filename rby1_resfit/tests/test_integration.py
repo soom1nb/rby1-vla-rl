@@ -150,7 +150,7 @@ class Integration(unittest.TestCase):
         infer = Stub(return_value=np.tile(self.state, (40, 1)))
         args = frames, meta, np.tile(self.q, (25, 1)), self.model, self.port, infer, "pi05"
         ep, auto, errors = convert_episode(*args)
-        self.assertEqual((len(ep), len(ep.state), auto, infer.call_count), (21, 22, 2, 2))
+        self.assertEqual((len(ep), len(ep.state), auto, infer.call_count), (21, 22, None, 2))  # no regrasp in this fixture
         self.assertEqual(errors.shape, (21, 3))
         np.testing.assert_array_equal(ep.action[-1], frames[23]["action"])
         np.testing.assert_array_equal(ep.reward, [0] * 20 + [1])
@@ -274,7 +274,6 @@ class Integration(unittest.TestCase):
 
     def test_safety_and_stop_on_exception(self):
         for changed in (
-            {"deadman": False},
             {"current": np.full(26, 10.0)},
             {"torque": np.full(26, 10.0)},
             {"gravity": np.full(26, np.nan)},
@@ -295,7 +294,7 @@ class Integration(unittest.TestCase):
                 check(
                     self.model, self.port, self.obs, self.state, self.state, self.limits, age=dt, pause=pause
                 )
-        self.env.observe = lambda: replace(self.obs, timestamp=time.monotonic(), deadman=False)
+        self.env.observe = lambda: replace(self.obs, timestamp=time.monotonic(), current=np.full(26, 10.0))
         with self.assertRaises(Rejected):
             self.attempt(self.env)
         self.assertTrue(self.env.stopped)
@@ -413,8 +412,10 @@ class Integration(unittest.TestCase):
             agent.actor[-1].bias.fill_(0.5)
         infer = Stub(wraps=self.policy.infer)
         preview = FullTaskPreview(self.model, self.port, ChunkPolicy(infer, "connector"), agent)
-        for _ in range(2):
-            base, command, dx = preview.propose(self.obs)
+        for grips in [(1., 0.)] * 3 + [(0., 1.)] * 3 + [(1., 0.)] * 4:
+            state = self.obs.state.copy()
+            state[14:] = grips
+            base, command, dx = preview.propose(replace(self.obs, state=state))
             np.testing.assert_array_equal(command, base)
             self.assertFalse(dx.any())
         base, command, dx = preview.propose(self.obs)

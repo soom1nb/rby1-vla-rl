@@ -22,3 +22,21 @@ id_ed25519
 .netrc
 .git-credentials
 *.local.yaml
+
+# Local robot trial evidence, recorded states and private assignments
+attempts/
+mock_online/
+mock_checkpoints/
+mock_full/
+mock_evaluation/
+mock_blind/
+*_resfit_meta/
+ab_key.json
+evaluation_setup.json
+scores.csv
+full.csv
+.session.lock
+pairs.npz
+port.npz
+train_starts.json
+eval_starts.json

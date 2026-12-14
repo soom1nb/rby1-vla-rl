@@ -13,6 +13,7 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 import numpy as np
+import yaml
 
 from .validate_samples import validate_samples, validate_timing
 
@@ -21,6 +22,11 @@ JOINTS = [f"{arm}_arm_{i}" for arm in ("right", "left") for i in range(7)] + [
     "right_gripper_0",
     "left_gripper_0",
 ]
+
+
+def task_prompt():
+    path = Path(__file__).resolve().parents[1] / "configs/robot.yaml"
+    return yaml.safe_load(path.read_text())["task_prompt"]
 
 
 def validate_episode(meta: dict, *, require_success: bool = True) -> None:
@@ -134,11 +140,14 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
     )
     info, records = _load_v3(root)
     review = Review(info, records, [], {})
+    expected = task_prompt()
     for rec in records:
         i = rec["episode_index"]
         try:
             meta = json.loads((folder / f"episodes/episode_{i:06d}.json").read_text())
             validate_episode(meta)
+            if meta.get("task") != expected:
+                raise ValueError("Task differs from current left-right-left insertion prompt")
             torque_file = f"torque/episode_{i:06d}.npz"
             if (
                 meta["episode_index"] != i

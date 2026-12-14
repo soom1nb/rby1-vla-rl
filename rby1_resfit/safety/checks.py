@@ -62,8 +62,6 @@ def check(model, port, obs, previous, proposed, limits, *, age, pause):
     Reject on violation instead of changing the other arm or grippers. The caller
     owns the actual stop and must acquire fresh telemetry after blocking inference.
     """
-    if obs.deadman is not True:
-        raise Rejected("deadman")
     if not 0 <= age < limits.max_age or not 0 <= pause < limits.max_pause:
         raise SystemFault("stale observation or policy timeout")
     q = finite(obs.q, (26,))

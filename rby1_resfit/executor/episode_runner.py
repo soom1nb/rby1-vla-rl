@@ -23,7 +23,10 @@ class Observation:
     current: np.ndarray
     # Monotonic acquisition time of the oldest input, including the cameras.
     timestamp: float
-    deadman: bool
+
+
+class EndAttempt(Exception):
+    """Operator ended the attempt between transmissions. No new action was sent."""
 
 
 class Environment(Protocol):
@@ -66,25 +69,40 @@ def collect(
     max_steps=450,
     rule=None,
     real=False,
+    full_task=False,
+    start_check=None,
+    video=None,
 ):
-    """Run only the alignment segment. No live adapter is constructed here."""
-    if mode not in ("base_only", "eval", "warmup", "explore") or type(max_steps) is not int or max_steps < 1:
+    """Train on alignment segments only. Full-task evaluation uses a regrasp gate."""
+    if full_task and mode not in ("base_only", "eval"):
+        raise ValueError("Full-task trajectories must not enter insertion replay")
+    if (
+        mode not in ("base_only", "eval", "warmup", "explore")
+        or type(max_steps) is not int
+        or max_steps < 1
+    ):
         raise ValueError("Invalid mode or duration")
     if type(env.is_mock) is not bool or type(real) is not bool or env.is_mock == real:
         raise Rejected("Environment and explicit real opt-in disagree")
     if real:
         if env.allow_real is not True or env.watchdog_active() is not True:
-            raise Rejected("An independent stop watchdog and enabled configuration are required")
+            raise Rejected(
+                "An independent stop watchdog and enabled configuration are required"
+            )
         if (
             not isinstance(policy.infer, Pi05)
             or policy.infer.checkpoint_id != checkpoint_id
             or policy.infer.timeout_ms * 2 / 1000 >= limits.max_pause
         ):
-            raise Rejected("Require a checkpoint-bound client with a bounded send and receive timeout")
+            raise Rejected(
+                "Require a checkpoint-bound client with a bounded send and receive timeout"
+            )
     if not episode_id.strip() or not checkpoint_id.strip():
         raise ValueError("Missing provenance")
     rule = rule or Rule()
-    gate = StageDetector(rule)
+    gate = StageDetector(rule, require_regrasp=full_task)
+    chunks, chunk = [], -1
+    alignment_step = None if full_task else 0
     rows, applied, offsets = [], [], []
     version = learner.updates
     stamp = -np.inf
@@ -95,7 +113,20 @@ def collect(
         if not np.isfinite(sample.timestamp) or sample.timestamp <= stamp:
             raise SystemFault("duplicate or reordered observation")
         stamp = sample.timestamp
-        check(model, port, sample, previous, sent, limits, age=time.monotonic() - stamp, pause=0.0)
+        if start_check is not None and not applied:
+            start_check(sample)
+        if video is not None:
+            video(sample, len(applied))
+        check(
+            model,
+            port,
+            sample,
+            previous,
+            sent,
+            limits,
+            age=time.monotonic() - stamp,
+            pause=0.0,
+        )
         if real and env.watchdog_active() is not True:
             raise SystemFault("watchdog unavailable")
 
@@ -108,14 +139,19 @@ def collect(
             obs = env.observe()
             feedback(obs, obs.state, obs.state)
             gate.update(obs.state, port.error(model.fk(obs.q))[:3])
-        if not gate.active:
+        if not full_task and not gate.active:
             raise Rejected("alignment start condition")
         policy.reset()
         previous = obs.state.copy()
         for t in range(max_steps):
             if version != learner.updates:
                 raise RuntimeError("Do not change actor during an episode")
+            if gate.active and alignment_step is None:
+                policy.reset()
+                alignment_step = t
             base = policy.action(obs.state, obs.images)
+            if t == alignment_step or (t - (alignment_step or 0)) % PREFIX == 0:
+                chunk += 1
             if policy.latency >= limits.max_pause:
                 raise SystemFault("policy timeout")
             try:
@@ -124,8 +160,26 @@ def collect(
                     # measurements before computing the residual or checking limits.
                     obs = env.observe()
                     feedback(obs, previous, previous)
-                    if not gate.update(obs.state, port.error(model.fk(obs.q))[:3]):
+                    was_active = gate.active
+                    if (
+                        not gate.update(obs.state, port.error(model.fk(obs.q))[:3])
+                        and was_active
+                    ):
                         raise Rejected("alignment lost during policy inference")
+                    if gate.active and not was_active:
+                        policy.reset()
+                        alignment_step = t
+                        base = policy.action(obs.state, obs.images)
+                        chunk = (chunks[-1] if chunks else -1) + 1
+                        if policy.latency >= limits.max_pause:
+                            raise SystemFault("Alignment policy timeout")
+                        if time.monotonic() - obs.timestamp >= limits.max_age:
+                            obs = env.observe()
+                            feedback(obs, previous, previous)
+                            if not gate.update(
+                                obs.state, port.error(model.fk(obs.q))[:3]
+                            ):
+                                raise Rejected("alignment lost during chunk reset")
             except SystemFault:
                 raise
             except Rejected:
@@ -139,7 +193,7 @@ def collect(
                 wrist(obs.images),
                 *model.features(obs.q, base, port),
             )
-            if mode == "base_only":
+            if mode == "base_only" or not gate.active:
                 proposal, dx = base.copy(), np.zeros(3, np.float32)
             else:
                 proposal, dx = learner.act(*row, mode=mode, rng=rng)
@@ -147,7 +201,8 @@ def collect(
                 not np.array_equal(proposal[:7], base[:7])
                 or not np.array_equal(proposal[14:], base[14:])
                 or np.any(np.abs(dx) > np.array(learner.config.action_scale) + 1e-8)
-                or np.max(np.abs(proposal[7:14] - base[7:14])) > learner.config.clip_q + 1e-6
+                or np.max(np.abs(proposal[7:14] - base[7:14]))
+                > learner.config.clip_q + 1e-6
             ):
                 raise Rejected("invalid residual")
             try:
@@ -168,9 +223,16 @@ def collect(
                     raise
                 outcome = "F8"
                 break
-            if real and env.watchdog_active() is not True:
-                raise SystemFault("watchdog unavailable")
-            final, obs, outcome = env.step(proposal.copy())
+            try:
+                if real and env.watchdog_active() is not True:
+                    raise SystemFault("watchdog unavailable")
+                final, obs, outcome = env.step(proposal.copy())
+            except EndAttempt as end:
+                outcome = end.args[0]
+                if not applied or outcome == "x":
+                    return None
+                break
+            chunks.append(chunk)
             last, previous = previous, finite(final, (16,)).copy()
             rows.append(row)
             applied.append(previous)
@@ -181,17 +243,40 @@ def collect(
                 raise ValueError("stale post-action observation")
             try:
                 feedback(obs, last, previous)
-                check(model, port, obs, previous, previous, limits, age=time.monotonic() - stamp, pause=0.0)
+                check(
+                    model,
+                    port,
+                    obs,
+                    previous,
+                    previous,
+                    limits,
+                    age=time.monotonic() - stamp,
+                    pause=0.0,
+                )
             except SystemFault:
                 raise
             except Rejected:
                 # A terminal overload always overrides an operator success label.
-                if stamp != obs.timestamp or not 0 <= time.monotonic() - stamp < limits.max_age:
+                if (
+                    stamp != obs.timestamp
+                    or not 0 <= time.monotonic() - stamp < limits.max_age
+                ):
                     raise
                 outcome = "F8"
                 break
             gate.update(obs.state, port.error(model.fk(obs.q))[:3])
-            if outcome not in ("", "success", "F2", "F3", "F4", "F5", "F6", "F7", "F8"):
+            if not (full_task and outcome in ("F0", "F1")) and outcome not in (
+                "",
+                "success",
+                "failure",
+                "F2",
+                "F3",
+                "F4",
+                "F5",
+                "F6",
+                "F7",
+                "F8",
+            ):
                 raise ValueError("Unrecognized operator feedback")
             if gate.failure and outcome != "F8":
                 outcome = gate.failure
@@ -199,12 +284,40 @@ def collect(
                 outcome = "F7"
             if outcome:
                 break
+    except SystemFault:
+        raise
+    except Rejected:
+        if not applied:
+            raise
+        outcome = "F8"
     finally:
         env.stop()
+    if getattr(env, "keys", None) is not None:
+        decision = env.keys.finish()
+        if decision == "x":
+            return None
+        if decision == "F8" or outcome == "failure":
+            outcome = decision
+    if not full_task and outcome in ("F0", "F1"):
+        raise ValueError("Pickup and handover failures require full-task mode")
+    if outcome == "success" and (
+        alignment_step is None or alignment_step >= len(applied)
+    ):
+        raise Rejected("No alignment action before success")
+    if full_task:
+        env.alignment_step = (
+            alignment_step
+            if alignment_step is not None and alignment_step < len(applied)
+            else None
+        )
     # No extra inference/command after stop. At terminal discount=0, the last
     # base is only a placeholder. Use the actual final pre-reset observation.
-    rows.append((obs.state, base, wrist(obs.images), *model.features(obs.q, base, port)))
-    states, bases, images, poses, inverses, rotations = map(np.stack, zip(*rows, strict=True))
+    rows.append(
+        (obs.state, base, wrist(obs.images), *model.features(obs.q, base, port))
+    )
+    states, bases, images, poses, inverses, rotations = map(
+        np.stack, zip(*rows, strict=True)
+    )
     reward = np.zeros(len(applied), np.float32)
     reward[-1] = outcome == "success"
     return Episode(
@@ -222,8 +335,10 @@ def collect(
         episode_id,
         weights_version=version,
         dx_res=np.stack(offsets),
-        chunk_idx=np.arange(len(applied)) // PREFIX,
-        source="mock" if env.is_mock else ("evaluation" if mode in ("base_only", "eval") else "online"),
+        chunk_idx=np.asarray(chunks),
+        source="mock"
+        if env.is_mock
+        else ("evaluation" if mode in ("base_only", "eval") else "online"),
         failure_code="" if reward[-1] else outcome,
         calibration_id=port.id,
     )

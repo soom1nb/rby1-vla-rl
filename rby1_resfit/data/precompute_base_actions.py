@@ -3,18 +3,20 @@
 import argparse
 import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 from ..executor.kinematics import ModelM, Port
 from ..executor.pi05_client import CAMERAS, PREFIX, ChunkPolicy, Pi05, wrist
-from ..executor.stage_detector import StageDetector
+from ..executor.stage_detector import Rule, StageDetector
 from ..rl.replay import Episode
 from .qa_episodes import JOINTS, select_episodes, validate_episode
 
 
-def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
+def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id, *, rule=None):
     validate_episode(meta)
     for key in ("observation.state", "action"):
         if dataset.meta.features[key]["names"] != JOINTS:
@@ -24,15 +26,20 @@ def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
         raise ValueError("Dataset, sidecar and q26 must agree")
     policy = ChunkPolicy(infer, meta["task"])
     start = meta["align_start_frame"]
-    gate = StageDetector()
+    gate = StageDetector(rule or Rule(), require_regrasp=meta["demo_type"] == "full")
     boundary = None
     records, commands, errors = [], [], []
     for i in range(n):
         frame = dataset[i]
-        if int(frame["episode_index"]) != meta["episode_index"] or int(frame["frame_index"]) != i:
+        if (
+            int(frame["episode_index"]) != meta["episode_index"]
+            or int(frame["frame_index"]) != i
+        ):
             raise ValueError("Unexpected episode or discontinuous frames")
         state = np.asarray(frame["observation.state"], dtype=np.float32)
-        if state.shape != (16,) or not np.allclose(state[:14], q[i, model.arms], atol=1e-5, rtol=0):
+        if state.shape != (16,) or not np.allclose(
+            state[:14], q[i, model.arms], atol=1e-5, rtol=0
+        ):
             raise ValueError("Measured arm positions disagree with q26 sidecar")
         if boundary is None and gate.update(state, port.error(model.fk(q[i]))[:3]):
             boundary = i
@@ -49,7 +56,9 @@ def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
             p_base = model.fk(model.target(q[i], base))[:3, 3]
             errors.append(port.axes.T @ (p_demo - p_base))
     # Final frame is the terminal observation, never an action into the next episode.
-    state, base, images, pose_error, jpinv, rotation = map(np.stack, zip(*records, strict=True))
+    state, base, images, pose_error, jpinv, rotation = map(
+        np.stack, zip(*records, strict=True)
+    )
     reward = np.zeros(len(commands), np.float32)
     reward[-1] = 1
     ep = Episode(
@@ -72,16 +81,22 @@ def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
     return ep, boundary, np.stack(errors)
 
 
-def build(root, output, port, infer, checkpoint_id, *, meta_dir=None):
+def build(root, output, port, infer, checkpoint_id, *, meta_dir=None, rule=None):
     os.environ["HF_HUB_OFFLINE"] = os.environ["HF_DATASETS_OFFLINE"] = "1"
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     root = Path(root).resolve(strict=True)
     output = Path(output).resolve()
-    sidecars = Path(meta_dir).resolve(strict=True) if meta_dir else root.with_name(root.name + "_resfit_meta")
+    sidecars = (
+        Path(meta_dir).resolve(strict=True)
+        if meta_dir
+        else root.with_name(root.name + "_resfit_meta")
+    )
     selected = select_episodes(root, meta_dir=sidecars)
     if isinstance(infer, Pi05) and infer.checkpoint_id != checkpoint_id:
-        raise ValueError("Specify the same frozen checkpoint ID in the client and dataset")
+        raise ValueError(
+            "Specify the same frozen checkpoint ID in the client and dataset"
+        )
     if any(output.is_relative_to(d) for d in (root, sidecars)):
         raise ValueError("Output must be separate from source and sidecars")
     if not checkpoint_id.strip() or len({m["task"] for m in selected}) != 1:
@@ -93,9 +108,13 @@ def build(root, output, port, infer, checkpoint_id, *, meta_dir=None):
         i = meta["episode_index"]
         ds = LeRobotDataset(meta["repo_id"], root=root, episodes=[i])
         with np.load(sidecars / meta["torque_file"], allow_pickle=False) as data:
-            ep, boundary, err = convert_episode(ds, meta, data["position"], model, port, infer, checkpoint_id)
+            ep, boundary, err = convert_episode(
+                ds, meta, data["position"], model, port, infer, checkpoint_id, rule=rule
+            )
         start = meta["align_start_frame"]
-        mismatch = boundary is None or abs(boundary - start) > 15
+        if boundary is None or boundary >= meta["num_frames"] - 1:
+            raise ValueError(f"Episode {i}: no usable automatic alignment after the required handover")
+        mismatch = abs(boundary - start) > 15
         if mismatch and not meta.get("note", "").strip():
             raise ValueError(
                 f"Episode {i}: review alignment mismatch (key={start}, rule={boundary}) and add note"
@@ -116,6 +135,7 @@ def build(root, output, port, infer, checkpoint_id, *, meta_dir=None):
         "checkpoint_id": checkpoint_id,
         "calibration_id": port.id,
         "prefix": PREFIX,
+        "alignment_rule": asdict(rule or Rule()),
         "task": selected[0]["task"],
         "episodes": records,
         "suggested_scale_m": scale.tolist(),
@@ -130,6 +150,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", required=True, type=Path)
     p.add_argument("--meta-dir", type=Path)
+    p.add_argument(
+        "--safety", type=Path, help="Use the site alignment rule for boundary review"
+    )
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--calibration", required=True, type=Path)
     p.add_argument("--checkpoint-id", required=True)
@@ -139,8 +162,21 @@ def main():
     port = Port.load(args.calibration)
     infer = Pi05(args.host, args.port, checkpoint_id=args.checkpoint_id)
     infer.ping()
-    manifest = build(args.root, args.output, port, infer, args.checkpoint_id, meta_dir=args.meta_dir)
-    print(f"Saved {len(manifest['episodes'])} demos. Suggested XYZ scale (m) {manifest['suggested_scale_m']}")
+    rule = (
+        Rule(**yaml.safe_load(args.safety.read_text())["rule"]) if args.safety else None
+    )
+    manifest = build(
+        args.root,
+        args.output,
+        port,
+        infer,
+        args.checkpoint_id,
+        meta_dir=args.meta_dir,
+        rule=rule,
+    )
+    print(
+        f"Saved {len(manifest['episodes'])} demos. Suggested XYZ scale (m) {manifest['suggested_scale_m']}"
+    )
 
 
 if __name__ == "__main__":

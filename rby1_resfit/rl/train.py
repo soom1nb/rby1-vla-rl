@@ -51,6 +51,7 @@ class Trainer:
         self.steps = 0
         self.history = []
         self.task = None
+        self.alignment_rule = None
         demos = list(demos)
         if not demos or sum(map(len, demos)) > schedule.capacity:
             raise ValueError("Need a nonempty demo set that fits the replay capacity")
@@ -120,6 +121,7 @@ class Trainer:
             "demo_hash": demo_hash,
             "git": revision,
             "task": self.task,
+            "alignment_rule": self.alignment_rule,
             "rng": json.dumps(self.rng.bit_generator.state),
             "torch_rng": torch.random.get_rng_state(),
             "cuda_rng": torch.cuda.get_rng_state_all() if self.learner.device.type == "cuda" else [],
@@ -157,6 +159,7 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
 
     trainer = Trainer(approved(), cfg, schedule, seed=seed, device=device)
     trainer.task = data["task"]
+    trainer.alignment_rule = data.get("alignment_rule")
     if trainer.demos.setup != (data["checkpoint_id"], data["calibration_id"]):
         raise ValueError("Different calibration or π0.5 checkpoint")
     if not online.is_dir():

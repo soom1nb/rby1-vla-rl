@@ -1,0 +1,38 @@
+# Copy to safety.local.yaml on the UPC. Nulls are intentional, never defaults.
+allow_real: false
+calibration_id: null  # port.npz SHA-256 identifier
+checkpoint_id: null   # frozen pi05 checkpoint identifier
+hold_time: 1.0        # SDK target hold after reaching it, not a stop deadline
+max_steps: null
+policy_timeout_ms: null
+gripper:              # same-session, measured encoder radians [right, left]
+  open_rad: null
+  closed_rad: null
+  max_step: null      # per-tick command change [right, left], normalized
+residual:
+  action_scale: null  # approved XYZ metres, must match actor
+  clip_q: null        # approved radians, must match actor
+rule:                 # measured gripper values, metres and consecutive frames
+  close: null
+  opened: null
+  near: null
+  far: null
+  n_on: null
+  n_off: null
+  empty: null
+limits:
+  # Four arrays of 14 floats each, right arm first then left.
+  torque: null        # Nm after gravity compensation
+  current: null       # A
+  tracking: null      # rad
+  step: null          # rad per control tick
+  port_speed: null    # m/s
+  right_min: null     # XYZ metres, base frame
+  right_max: null
+  left_min: null      # XYZ metres, port frame
+  left_max: null
+  slow_radius: null   # m
+  margin: null        # joint limit margin, rad
+  max_age: null       # s, oldest input
+  max_pause: null     # s, 2 * policy timeout < max_pause < hold_time - 0.3 s
+  over_insertion: null # m

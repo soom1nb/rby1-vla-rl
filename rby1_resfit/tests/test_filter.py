@@ -19,13 +19,14 @@ from rby1_resfit.data.qa_episodes import (
     CAMERAS,
     JOINTS,
     review_episodes,
+    task_prompt,
     select_episodes,
     validate_episode,
 )
 from rby1_resfit.data.stage_recorder import STATE_FIELDS
 from third_party.lerobot_conversion.convert_v3_to_v2 import convert_dataset
 
-TASK = "pick up the connector, hand it over to the other hand, and insert it into the port"
+TASK = task_prompt()
 PILOT = "local/rby1_connector_pilot"
 PRODUCTION = "local/rby1_connector_insertion"
 

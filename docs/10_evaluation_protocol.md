@@ -3,7 +3,7 @@
 > 목적: π0.5 단독(A/B 중 하나)과 π0.5+residual의 정렬~삽입 성공률을 blind A/B로 비교하고, 전체 작업을 확인하는 절차와 기록 양식을 정한다.
 > 논문 IV-B "Evaluation protocol"(장면 무작위, A/B 무작위 배정, 같은 초기 상태, 끝난 뒤 공개)을 따른다.
 
-- 상태: 배정표 생성과 집계 구현 완료. 실로봇 평가 전
+- 상태: [시작 자세 추출, 배정 실행, 영상 및 집계](15_evaluation.md)를 모의 환경에서 확인했다. 실로봇 평가 전이다
 - 마지막 수정: 2026-12-14
 
 ## 1. 비교 대상
@@ -52,7 +52,7 @@
 | 시작 | ready pose, 커넥터는 책상 표시 영역 안의 무작위 위치 |
 | 시행 수 | 10 [결정 필요] |
 | 비교 | 12/18 π0.5 단독 전체 작업 결과(async 클라이언트)와 단계별 도달률을 비교한다. 실행기가 다르므로 참고용이다 |
-| 기록 | 단계별 성공(1~5), residual ON 시점 스텝, 실패 코드 |
+| 기록 | 단계별 성공(1~6), residual ON 시점 스텝, 실패 코드 |
 | 영상 | front와 손 B 손목 영상, 성공 사례 대표 영상 1개 편집 |
 
 ## 5. 배정표 생성과 결과 집계
@@ -97,7 +97,7 @@ python -m rby1_resfit.tools.ab_assign score results/eval
 
 ### 5-4. 전체 작업
 
-`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다.
+`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, head_grasp, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다.
 
 ```bash
 python -m rby1_resfit.tools.ab_assign full results/eval/full.csv

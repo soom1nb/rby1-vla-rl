@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 POLICIES = ("base", "residual")
-STAGES = ("pickup", "handover", "approach", "align", "insert")
+STAGES = ("pickup", "head_grasp", "handover", "approach", "align", "insert")
 ASSIGNMENT = ("trial", "pair", "start_id", "reset_seed", "order", "label")
 OBSERVATIONS = ("result", "failure_code", "steps", "safety_events", "front_video", "left_video", "note")
 SCORES = ASSIGNMENT + OBSERVATIONS

@@ -11,28 +11,30 @@
 
 | 항목 | 값 | 근거 |
 |---|---|---|
-| 손 배치 | 손 A = 오른손(집기, 보드 지지), 손 B = 왼손(정렬, 삽입). config `insert_hand: left` | ADR-020 |
-| 지시문 | `pick up the connector, hand it over to the other hand, and insert it into the port`(하나만) | ADR-021 |
+| 손 배치 | 손 A = 오른손(헤드 파지, 보드 지지), 손 B = 왼손(최초 파지, 재파지, 정렬, 삽입). config `insert_hand: left` | ADR-020 |
+| 지시문 | `Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand.`(하나만) | ADR-021 |
 | 제어 모드 | position 모드(`use_impedance=false`, 공식 기본). 시연과 실행이 같다 | ADR-022 |
 | 단계 키 | 보조자가 녹화 래퍼 터미널(ssh)에서 키를 누른다 | ADR-023 |
 | fps | 30 | ADR-011 |
 | 프로젝트 경로 | 개발 PC는 클론한 폴더, UPC와 서버 예시는 `~/rb` | ADR-025 |
 | 데이터 경로 | `export HF_LEROBOT_HOME=$HOME/.cache/huggingface/lerobot`(lerobot 기본값을 명시). 본 데이터셋은 `$HF_LEROBOT_HOME/local/rby1_connector_insertion`, 파일럿은 `.../local/rby1_connector_pilot` | lerobot 0.5.1 `utils/constants.py:66-67` |
 
-- 카메라 시리얼은 `rby1_resfit/configs/robot.yaml`에 채운다. 래퍼가 이 값으로 `--robot.cameras`를 만든다. 비어 있으면 시작을 거부한다.
+- UPC에서 `python -m rby1_resfit.tools.setup_cameras`로 `rby1_resfit/configs/robot.local.yaml`을 만든다. 장비 설정은 Git에 포함하지 않는다. 래퍼가 이 값으로 `--robot.cameras`를 만든다. 비어 있으면 시작을 거부한다.
 
 ## 1. 작업 환경 고정 (12/14)
 
 | 항목 | 방법 |
 |---|---|
 | 책상·보드 | 보드를 클램프로 작업대에 고정한다. 책상 모서리와 보드 위치를 테이프로 표시한다. 보드를 옮기면 포트 캘리브레이션을 다시 한다(`docs/04` §2-2) |
-| 케이블 시작 위치 | 오른손이 닿는 책상 영역(예: 10×10 cm)과 방향 범위(예: ±30°)를 테이프로 표시한다. 시연마다 영역 안에서 바꾼다 [결정 필요] |
+| 케이블 시작 위치 | 왼손이 닿는 책상 영역(예: 10×10 cm)과 방향 범위(예: ±30°)를 테이프로 표시한다. 시연마다 영역 안에서 바꾼다 [결정 필요] |
 | 커넥터 표시선 | 파지 위치 표시선(왼손)과 완전 삽입 깊이 표시선(`docs/04` §4) |
 | 리셋 지그 | 정렬 전용 시연과 RL 리셋에 쓴다. 위치를 고정하고 표시한다(`docs/04` §3) |
 | 카메라 | front, left(손 B 손목), right(손 A 손목) RealSense. 손목 마운트 나사를 고정한다. 조명은 고정하고 창가 직사광을 피한다 |
 | 회전 | 손목 카메라는 480×640, `rotation: 90`(공식 템플릿, `LRR/config_rby1.py:60-82`). CLI JSON에서는 `"rotation": 90`으로 쓴다(lerobot 0.5.1 파서로 확인. `"ROTATE_90"`도 받는다) |
 
 ## 2. 시연 구성
+
+전체 녹화 순서는 왼손 최초 파지 → 오른손 헤드 파지와 왼손 놓기 → 방향을 맞추며 왼손 재파지 → 오른손 놓기와 보드 지지, 왼손 포트 접근 → 정밀 정렬 → 완전 삽입이다. 보조자는 포트 앞 정밀 정렬 시작에만 `a`를 누른다. 재전달 과정의 방향 맞추기는 이 경계보다 앞선다. 정렬 전용 녹화는 재파지까지 마친 상태에서 시작한다. 양손 전환 순서는 영상을 보며 검수한다.
 
 | 종류 | 수 | 래퍼 모드 | 시작 상태 | 끝 |
 |---|---|---|---|---|
@@ -81,7 +83,7 @@
   - `--dataset.fps`가 30이 아닐 때
   - 데이터셋 폴더가 이미 있는데 `--resume=true`가 없을 때
   - 모드 누락, 중복·알 수 없는 옵션, 잘못된 리더암 종류, `--dataset.push_to_hub=false` 누락, CLI 카메라 덮어쓰기
-  - 실장비용 `--stage.mock=false --stage.confirm_real=true` 두 옵션 중 하나만 지정한 경우. 모의 검사는 `--stage.mock=true`만 쓴다.
+  - 실장비용 `--stage.mock=false --stage.confirm_real=true --stage.config=rby1_resfit/configs/robot.local.yaml` 두 옵션 중 하나만 지정한 경우. 모의 검사는 `--stage.mock=true`만 쓴다.
   - 실장비에서 카메라 시리얼 3개가 비어 있거나 중복된 경우, TTY가 없는 경우, 로봇 주소가 YAML과 다른 경우. 실장비 구성에 한해 모델과 버전을 조회하고 Model M 1.2가 확인된 경우에만 녹화 준비를 계속한다.
   - 모의 데이터와 실제 데이터를 섞어 이어 녹화하는 경우, 기존 데이터와 별도 기록의 에피소드 수가 다른 경우
 
@@ -180,7 +182,7 @@ mock_dir=$(mktemp -d)
 python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=true \
   --robot.type=rby1 --teleop.type=rby1_leader_arm \
   --dataset.repo_id=local/resfit_mock --dataset.root="$mock_dir/trial" --dataset.push_to_hub=false \
-  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.single_task="Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand." \
   --dataset.fps=30 --dataset.num_episodes=1 --dataset.episode_time_s=10 --play_sounds=false
 echo "$mock_dir"
 ```
@@ -188,22 +190,22 @@ echo "$mock_dir"
 **[UPC]** `cd ~/rb` — 파일럿 전체 모드 4개(**사용자 실행, 로봇이 움직인다**)
 ```bash
 mkdir -p ~/rb_logs
-python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=false --stage.confirm_real=true \
+python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=false --stage.confirm_real=true --stage.config=rby1_resfit/configs/robot.local.yaml \
   --robot.type=rby1 --robot.address=192.168.30.1:50051 --teleop.type=rby1_leader_arm \
   --dataset.repo_id=local/rby1_connector_pilot --dataset.root=$HF_LEROBOT_HOME/local/rby1_connector_pilot \
   --dataset.push_to_hub=false \
-  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.single_task="Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand." \
   --dataset.fps=30 --dataset.num_episodes=4 --dataset.episode_time_s=120 --dataset.reset_time_s=120 \
   --play_sounds=false 2>&1 | tee ~/rb_logs/pilot_full_$(date +%m%d_%H%M).log
 ```
 
 **[UPC]** `cd ~/rb` — 파일럿 정렬 전용 1개(**사용자 실행**)
 ```bash
-python -m rby1_resfit.data.record_with_stages --stage.mode=align_only --stage.mock=false --stage.confirm_real=true --resume=true \
+python -m rby1_resfit.data.record_with_stages --stage.mode=align_only --stage.mock=false --stage.confirm_real=true --stage.config=rby1_resfit/configs/robot.local.yaml --resume=true \
   --robot.type=rby1 --robot.address=192.168.30.1:50051 --teleop.type=rby1_leader_arm \
   --dataset.repo_id=local/rby1_connector_pilot --dataset.root=$HF_LEROBOT_HOME/local/rby1_connector_pilot \
   --dataset.push_to_hub=false \
-  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.single_task="Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand." \
   --dataset.fps=30 --dataset.num_episodes=1 --dataset.episode_time_s=60 --dataset.reset_time_s=120 \
   --play_sounds=false 2>&1 | tee ~/rb_logs/pilot_align_$(date +%m%d_%H%M).log
 ```

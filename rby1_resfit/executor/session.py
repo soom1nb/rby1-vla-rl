@@ -25,6 +25,7 @@ def run_attempt(
     device="cpu",
     max_steps=450,
     rule=None,
+    full_task=False,
 ):
     """Load only at an episode boundary. Save one atomic NPZ unless marked invalid.
 
@@ -45,26 +46,37 @@ def run_attempt(
     if real and (env.is_mock or infer.checkpoint_id != ckpt_id):
         raise ValueError("Frozen π0.5 checkpoint mismatch")
     if mode == "train":
-        mode = "warmup" if data["steps"] < data["schedule"]["learning_starts"] else "explore"
+        mode = (
+            "warmup"
+            if data["steps"] < data["schedule"]["learning_starts"]
+            else "explore"
+        )
     from ..rl.learner import Learner
 
     agent = Learner.from_state_dict(data["learner"], device=device)
     policy = ChunkPolicy(infer, prompt)
-    ep = collect(
-        env,
-        policy,
-        agent,
-        model,
-        port,
-        limits,
-        episode_id=output.stem,
-        checkpoint_id=ckpt_id,
-        max_steps=max_steps,
-        mode=mode,
-        rule=rule,
-        real=real,
-        rng=np.random.default_rng(seed),
-    )
+    try:
+        if real and hasattr(env, "arm"):
+            env.arm(agent.config)
+        ep = collect(
+            env,
+            policy,
+            agent,
+            model,
+            port,
+            limits,
+            episode_id=output.stem,
+            checkpoint_id=ckpt_id,
+            max_steps=max_steps,
+            mode=mode,
+            rule=rule,
+            real=real,
+            full_task=full_task,
+            rng=np.random.default_rng(seed),
+        )
+    finally:
+        if real and hasattr(env, "arm"):
+            env.stop()
     if ep is not None:
         ep.save(output)
     return ep
@@ -81,7 +93,7 @@ class FullTaskPreview:
         from .stage_detector import Rule, StageDetector
 
         self.model, self.port, self.policy, self.actor = model, port, policy, actor
-        self.gate = StageDetector(rule or Rule())
+        self.gate = StageDetector(rule or Rule(), require_regrasp=True)
         self.done = False
         self.policy.reset()
 
@@ -105,6 +117,10 @@ class FullTaskPreview:
         if not active or self.actor is None:
             return base, base.copy(), np.zeros(3, np.float32)
         command, dx = self.actor.act(
-            obs.state, base, wrist(obs.images), *self.model.features(obs.q, base, self.port), mode="eval"
+            obs.state,
+            base,
+            wrist(obs.images),
+            *self.model.features(obs.q, base, self.port),
+            mode="eval",
         )
         return base, command, dx
