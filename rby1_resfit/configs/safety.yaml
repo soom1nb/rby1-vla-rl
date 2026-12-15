@@ -1,0 +1,59 @@
+# 실장비 안전 설정 (docs/08 §1, §3, §4, §7). 로더: rby1_resfit/safety/config.py
+#
+# - null은 [결정 필요]다. null이 하나라도 있으면 실장비 실행기는 시작하지 않는다.
+# - 명령을 보내는 단계(base_only 이후)는 approved_by와 approved_date도 필요하다.
+# - 후보값은 `python -m rby1_resfit.tools.pilot_report ... --port port.npz`의
+#   safety_candidates 블록에 같은 키 이름으로 나온다. 후보는 승인값이 아니다.
+# - 값을 바꾸면 docs/08 §7에 이전값, 이후값, 이유, 승인자를 적는다. 실행기는 시작할 때
+#   이 파일 값의 해시(digest)를 출력하고 모든 기록에 남긴다. 해시가 바뀌면 단계 기록(dry부터)을 다시 쌓는다.
+# - 관절 배열은 7개이고 관절 0~6 순서다. 길이는 미터, 각도는 라디안이다.
+
+approved_by: null          # 승인자 (Q9, Q15)
+approved_date: null        # YYYY-MM-DD
+
+limits:                    # safety/checks.py Limits
+  torque_nm: {right: null, left: null}      # |τ - τ_gravity| 상한. 후보 = 삽입 구간 p99.9 × 1.3 (URDF 0.5배 이하)
+  current_a: {right: null, left: null}      # |i| 상한. 후보 = 삽입 구간 p99.9 × 1.3
+  tracking_rad: {right: null, left: null}   # |q_meas - 직전 명령|. 후보 = 삽입 구간 p99.9 × 2
+  step_rad: {right: null, left: null}       # |명령(t) - 명령(t-1)|. 후보 = 삽입 구간 p99.9 × 1.5
+  port_speed_mps: null       # 포트 근처 손 B 명령 속도 상한 v_port. 후보 = EE 속도 p99 × 1.2
+  slow_radius_m: null        # d_slow. 가정 0.03
+  left_min_m: null           # 손 B EE 작업공간, 포트 좌표 [x, y, z]. 가정 [-0.04, -0.04, -0.12]
+  left_max_m: null           # 가정 [0.04, 0.04, 체결 깊이 이상]. z는 아래 over_insertion과 함께 검사한다
+  right_min_m: null          # 손 A EE 작업공간, 로봇 base 좌표 [x, y, z]
+  right_max_m: null
+  joint_margin_rad: null     # URDF 관절 한계 안쪽 여유. 가정 0.05
+  max_age_s: null            # 관측 나이 상한(카메라 한 프레임 포함). 가정 0.05. dry의 age p99로 정한다
+  max_pause_s: null          # π0.5 chunk 요청 정지 상한. hold_time_s - 0.3 이하
+  over_insertion_m: null     # 체결 깊이 너머 허용 명령 깊이. 가정 0.002. 후보 = 파일럿 체결 명령 깊이
+
+gate:                      # executor/stage_detector.py Rule (docs/04 §2-1, Q8)
+  close: null                # 손 B 쥠 판정 g_close. 시작값 0.3
+  opened: null               # 손 A 놓음 판정 g_open. 시작값 0.7
+  empty: null                # 빈 그리퍼 판정 g_empty. 측정 전에는 off로 쓴다(꺼짐 = 문자열 off)
+  near_m: null               # d_on. 시작값 0.05
+  far_m: null                # d_off. 시작값 0.08
+  n_on: 3
+  n_off: 5
+  max_steps: null            # T_max(스텝). 가정 450 = 15 s
+
+residual:                  # configs/rl.yaml learner 값과 같아야 한다. 다르면 체크포인트를 거부한다
+  action_scale_m: null       # [x, y, z]. 가정 [0.002, 0.002, 0.003]
+  clip_q_rad: null           # 가정 0.02
+  rotation_axes: []          # 회전 residual 축(포트 좌표 0=x, 1=y, 2=z). 빈 목록이면 꺼짐(기본)
+  rotation_scale_rad: []     # 축별 회전 한계. rotation_axes를 켜면 [결정 필요]
+
+hold:                      # ADR-009, ADR-041, docs/08 §2-3
+  hold_time_s: 1.0           # 명령 유지 시간. 승인값 1 s 고정, 로더는 1.0만 허용한다. 정지는 cancel_control(ADR-036)
+
+reset:                     # 시도 사이 리셋(t 키). 저속 관절공간 이동만, 스텝마다 리셋 검사(ADR-038, docs/09 §2)
+  retreat_m: null            # 포트 -z 후퇴 거리. 목표 관절은 J⁺로 한 번 계산한다. 가정 0.03
+  max_joint_speed_rad_s: null  # 리셋 관절 속도 상한. 가정 0.1
+  ready_q:                   # ready 관절 자세 [결정 필요]. 토르소·헤드는 움직이지 않는다
+    right: null
+    left: null
+
+stages:                    # 단계 통과 기준(ADR-039, ADR-041, docs/11). CLI로 바꿀 수 없다
+  dry_seconds: 30            # dry 관측 시간
+  base_only_attempts: 10     # base_only 유효 시도
+  zero_attempts: 10          # zero 유효 시도

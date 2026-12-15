@@ -152,3 +152,6 @@ position 모드는 접촉해도 순응하지 않는다. 목표 위치가 막힌 
 |---|---|---|---|---|
 | 2026-12-14 | control_hold_time | 600 s → 약 1 s(조건: > 최대 정지 시간) | 동기 실행기 정지 시 장시간 목표 유지 방지 | 사용자 승인(Step B) |
 | 2026-12-14 | 제어 모드 | (미정) → position 모드 | 임피던스는 자유공간 흔들림이 큼 | 사용자(ADR-022) |
+| 2026-12-15 | `safety.yaml` `hold.hold_time_s` | null(승인 후 입력, (0, 2] 허용) → **1.0 고정**(로더가 1.0만 허용) | 사양 확정값. 정지는 `cancel_control`이라 정지용 hold 값(`stop_minimum_time_s`, `stop_hold_time_s`)은 없앴다(ADR-036, ADR-041) | 사용자(통합 Q7) |
+| 2026-12-15 | `safety.yaml` `stages` | CLI 인자(`--seconds`, `--attempts`, 하한 없음) → `safety.yaml`: dry 30 s, base_only 유효 10회, zero 유효 10회. CLI로 바꿀 수 없다 | 단계 강제 우회 방지(ADR-039, ADR-041) | 사용자(통합 Q8) |
+| 2026-12-15 | `safety.yaml` `reset` | 후퇴 속도(m/s)·`move_to_ready_pose` minimum_time → `retreat_m`, `max_joint_speed_rad_s`, `ready_q`(7+7). 값은 모두 null([결정 필요]) | 리셋은 저속 관절공간 이동만, 스텝마다 리셋 검사(ADR-038) | 사용자(통합 Q4). 값은 미승인 |
