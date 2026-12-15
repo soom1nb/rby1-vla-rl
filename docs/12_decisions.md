@@ -344,6 +344,12 @@
 - 값은 `configs/rl.yaml` 한 곳에 둔다. `exploration_noise`는 `target_noise`의 YAML anchor를 쓴다. 운영 경로(`rl/train.py` `prepare`)는 rl.yaml의 learner 키를 모두 넘긴다. `rl/learner.py`의 기본값은 테스트와 smoke용으로 같은 값을 둔다.
 - 되돌리는 조건: 실로봇 초기 에피소드에서 F8이 잦으면 0.25로 되돌린다. learner 설정은 체크포인트에 묶여 재개가 거부되므로(`learner.py:465-467`), 되돌리면 init.pt를 다시 만들고 단계 사슬의 zero부터 다시 간다.
 
+### ADR-049 녹화 세션 폴더에 날짜·시간, 처리 전 세션 병합(2026-12-15)
+- 2026-12-15 / 확정 / 사용자
+- 배경: 같은 `repo_id`/`root`로 녹화 래퍼를 다시 실행하면 기존 폴더 때문에 매번 거부됐다. 공식 `lerobot-record`는 새 데이터셋을 만들 때 `repo_id`에 `_YYYYMMDD_HHMMSS`를 붙인다(`third_party/lerobot/src/lerobot/configs/dataset.py:78-89`, 호출 `scripts/lerobot_record.py:462`). rby1-lerobot 자체에는 이런 코드가 없고 LeRobot의 동작이다.
+- 결정: 래퍼가 `DatasetRecordConfig.stamp_repo_id()`를 그대로 호출해 같은 꼬리를 데이터셋 폴더와 별도 기록 폴더에 붙인다. 이어 녹화(`--resume=true`)는 받은 세션 폴더를 그대로 쓴다. 별도 JSON의 `repo_id`는 날짜 없는 값으로 둔다(변환기 `REPOS` 검사).
+- 처리: 세션은 `data/merge_sessions.py`로 합친다. v3는 LeRobot 공식 `merge_datasets`가, 별도 기록은 같은 순서로 번호를 다시 매긴 사본이 맡는다. 이후 QA, `unify_task`, 변환, 사전 계산은 바꾸지 않고 합친 폴더에 쓴다(`docs/05` §6). 모의 검증은 e2e 1번.
+
 ## 2. 미결 질문
 
 | # | 질문 | 담당 | 기한 | 관련 |

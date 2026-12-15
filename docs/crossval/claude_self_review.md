@@ -1,4 +1,4 @@
-# Claude 자체 검토 (통합본 `integration/final`, Pass 2 대조용)
+# Claude 자체 검토 (통합본 `review-fixes`, Pass 2 대조용)
 
 - 작성: Claude Code(통합 작성자), 2026-12-15. Gemini Pass 1 결과를 보기 전에 썼다.
 - 범위: X(Codex, `feature/resfit-live-evaluation`)와 Y(Claude Code, `review-fixes`)를 통합한 `rby1_resfit/` 코드. 근거와 채택 이유는 `docs/merge/plan.md`에 있다.

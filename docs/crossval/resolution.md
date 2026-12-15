@@ -1,6 +1,6 @@
 # Gemini 교차검증 처리 결과 (Pass 3)
 
-- 작성: Claude Code, 2026-12-15, 브랜치 `integration/final`
+- 작성: Claude Code, 2026-12-15, 브랜치 `review-fixes`
 - 입력: `docs/crossval/reviews/gemini_blind_area_*_20261215.md`(12개), `gemini_merge_*_20261215.md`(4개)
 - 집계: Pass 1은 P0 23건, P1 55건. Pass 2에서 새로 나온 P0/P1은 MB 8건, M1~M3 11건이다.
 - 회귀 테스트: `rby1_resfit/tests/crossval_gemini/`(verify의 `unittest discover`가 찾도록 테스트 루트 아래에 둠)

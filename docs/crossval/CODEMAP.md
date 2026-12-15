@@ -1,6 +1,6 @@
 # 코드 지도 (교차검증용)
 
-- 대상: `integration/final` 브랜치의 `rby1_resfit/` 패키지. 공식 레포(`rby1-openpi`, `rby1-lerobot`, `rby1-sdk`, `third_party/*`)는 읽기 전용 참조다. 단, `rby1-openpi`에는 RB-Y1 config와 데이터 검증이 추가돼 있다(`docs/02` §10).
+- 대상: `review-fixes` 브랜치의 `rby1_resfit/` 패키지. 공식 레포(`rby1-openpi`, `rby1-lerobot`, `rby1-sdk`, `third_party/*`)는 읽기 전용 참조다. 단, `rby1-openpi`에는 RB-Y1 config와 데이터 검증이 추가돼 있다(`docs/02` §10).
 - 기기: [UPC] 로봇 탑재 PC는 실행기와 녹화를 맡는다. [옆PC] GPU PC는 π0.5 ZMQ 서버와 learner를 맡는다. [GPU서버]는 π0.5 파인튜닝을 한다.
 - 16D 행동: 오른팔 `0:7`, 왼팔 `7:14`, 그리퍼 `14`(오른쪽)·`15`(왼쪽). 그리퍼 1은 열림이다. SDK 관절 벡터는 26D이고 오른팔 `q[10:17]`, 왼팔 `q[17:24]`다(`executor/kinematics.py`).
 

@@ -7,7 +7,7 @@ Each item runs the project's own command-line entry points (and the official LeR
 and openpi norm stats script) in a temporary folder and checks their outputs. An item that needs
 another item's product runs that item first. Exit status 1 if any item fails.
 
- 1 recording (mock) -> QA -> v3 -> v2.1 -> norm stats (CPU, official openpi script)
+ 1 two recording sessions (mock) -> merge -> QA -> v3 -> v2.1 -> norm stats (CPU, official openpi script)
  2 mock π0.5 server (official openpi ZMQ server class) against the executor client
  3 base_only synchronous attempt (robot_run, mock robot)
  4 port calibration: pair capture -> calibrate_port
@@ -215,15 +215,28 @@ def item1(work: Work, c: Checks) -> None:
     argv = [PY, "-m", "rby1_resfit.data.record_with_stages", "--stage.mode=align_only", "--stage.mock=true",
             "--robot.type=rby1", "--teleop.type=rby1_leader_arm", "--dataset.repo_id=local/resfit_mock_e2e",
             f"--dataset.root={raw}", "--dataset.push_to_hub=false", f"--dataset.single_task={task}",
-            "--dataset.fps=30", "--dataset.num_episodes=2", "--dataset.episode_time_s=8",
+            "--dataset.fps=30", "--dataset.num_episodes=1", "--dataset.episode_time_s=8",
             "--dataset.reset_time_s=1", "--play_sounds=false"]
-    code, out = pty_run(argv, env, marker=r"Recording episode \d+", key=b"1", delay=7.0, timeout=180)
-    c.need("mock 녹화(record_with_stages, 키 1로 성공 표시) 종료 코드 0", code == 0, tail(out, 600) if code else "")
+    for session in (1, 2):
+        code, out = pty_run(argv, env, marker=r"Recording episode \d+", key=b"1", delay=7.0, timeout=180)
+        c.need(f"mock 녹화 세션 {session}(record_with_stages, 같은 인자, 키 1로 성공 표시) 종료 코드 0", code == 0,
+               tail(out, 600) if code else "")
+    sessions = sorted(p for p in raw.parent.iterdir() if re.fullmatch(re.escape(raw.name) + r"_\d{8}_\d{6}", p.name))
+    stamped = [json.loads((s.with_name(s.name + "_resfit_meta") / "episodes/episode_000000.json").read_text())
+               for s in sessions]
+    c.need("같은 인자 두 번 → 날짜·시간이 붙은 별도 폴더 2개, 별도 기록도 각 폴더를 따름(lerobot stamp_repo_id 형식)",
+           len(sessions) == 2 and not raw.exists() and [m["dataset_root"] for m in stamped] == [str(s) for s in sessions],
+           [s.name for s in raw.parent.iterdir()])
+
+    raw = base / "merged/resfit_mock_e2e"
+    run([PY, "-m", "rby1_resfit.data.merge_sessions", "--sources", *sessions, "--output", raw])
     meta_dir = raw.with_name(raw.name + "_resfit_meta")
     metas = [json.loads(p.read_text()) for p in sorted((meta_dir / "episodes").glob("episode_*.json"))]
-    c.need("에피소드 2개, 모두 success·mock=true·align_only", len(metas) == 2 and all(
-        m["outcome"] == "success" and m["mock"] is True and m["demo_type"] == "align_only" for m in metas),
-        [(m["num_frames"], m["outcome"]) for m in metas])
+    c.need("merge_sessions(LeRobot merge_datasets): 세션 순서대로 에피소드 2개, 모두 success·mock=true·align_only",
+           len(metas) == 2 and all(m["outcome"] == "success" and m["mock"] is True and m["demo_type"] == "align_only"
+                                   for m in metas)
+           and [(m["episode_index"], m["source_dataset_root"]) for m in metas] == list(enumerate(map(str, sessions))),
+           [(m["num_frames"], m["outcome"]) for m in metas])
 
     qa = run([PY, "-m", "rby1_resfit.data.qa_episodes", "--source", raw], expect=1)
     summary = json.loads(qa.stdout)
@@ -690,7 +703,7 @@ def _port(files):
 
 
 ITEMS = {
-    1: ("녹화(mock)→QA→v3→v2.1 변환→norm stats(CPU)", item1),
+    1: ("녹화 세션 2개(mock)→병합→QA→v3→v2.1 변환→norm stats(CPU)", item1),
     2: ("mock policy 서버(ZMQ)", item2),
     3: ("base_only 동기 실행(mock env)", item3),
     4: ("포트 보정(기록→계산)", item4),

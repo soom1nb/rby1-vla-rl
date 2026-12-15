@@ -7,6 +7,10 @@ Use the project recording options in docs/05. Real recording requires BOTH
       --robot.type=rby1 --teleop.type=rby1_leader_arm --dataset.repo_id=... --dataset.root=...
       --dataset.single_task="<task_prompt>" --dataset.fps=30 ...
 
+Every new session gets lerobot's date-time tag, as plain lerobot-record does: --dataset.root=.../NAME
+records into .../NAME_YYYYMMDD_HHMMSS and .../NAME_YYYYMMDD_HHMMSS_resfit_meta. To continue a session, pass
+--resume=true with that stamped --dataset.root. Sessions are combined with merge_sessions (docs/05 §6).
+
 Nothing in lerobot or rby1-lerobot is modified: hooks are installed on the imported objects
 of this process only, then lerobot's own `lerobot_record.main()` runs unchanged.
 """
@@ -20,6 +24,7 @@ import re
 import subprocess
 import sys
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -152,6 +157,18 @@ def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
         sys.exit("[stage] 모의 녹화는 별도 데이터셋을 사용해야 한다")
     args.append(cameras_arg(cfg, allow_placeholder=mock))
     return mock
+
+
+STAMP = re.compile(r"_\d{8}_\d{6}$")
+
+
+def session_suffix(config_cls: Any, repo_id: str) -> str:
+    """lerobot's own session tag: DatasetRecordConfig.stamp_repo_id (lerobot/configs/dataset.py:78-89)."""
+    cfg = config_cls(repo_id=repo_id, single_task="")
+    if not hasattr(cfg, "stamp_repo_id"):
+        return datetime.now().strftime("_%Y%m%d_%H%M%S")
+    cfg.stamp_repo_id()
+    return cfg.repo_id[len(repo_id) :]
 
 
 def validate_destination(root: Path, meta_dir: Path, resume: bool, expected: dict) -> None:
@@ -358,13 +375,17 @@ def main(argv: list[str] | None = None) -> None:
     from lerobot.utils.constants import HF_LEROBOT_HOME
 
     repo_id = arg_value(args, "--dataset.repo_id")
+    resume = arg_value(args, "--resume") == "true"
+    stamp = "" if resume else session_suffix(lr.DatasetRecordConfig, repo_id)
     root = Path(arg_value(args, "--dataset.root") or HF_LEROBOT_HOME / repo_id).expanduser().resolve()
+    if mock and STAMP.sub("", root.name) in {cfg["dataset"][k].split("/")[-1] for k in ("repo_id", "pilot_repo_id")}:
+        sys.exit("[stage] 모의 녹화는 별도 경로를 사용해야 한다")
+    root = root.with_name(root.name + stamp)
     args = [arg for arg in args if not arg.startswith("--dataset.root=")]
     args.append(f"--dataset.root={root}")
-    resume = arg_value(args, "--resume") == "true"
     meta_dir = Path(stage.get("meta_dir") or f"{root}_resfit_meta").expanduser().resolve()
-    if mock and root.name in {cfg["dataset"][k].split("/")[-1] for k in ("repo_id", "pilot_repo_id")}:
-        sys.exit("[stage] 모의 녹화는 별도 경로를 사용해야 한다")
+    if stage.get("meta_dir"):
+        meta_dir = meta_dir.with_name(meta_dir.name + stamp)
     expected = {"repo_id": repo_id, "task": task, "fps": 30, "insert_hand": "left", "mock": mock}
     validate_destination(root, meta_dir, resume, expected)
 

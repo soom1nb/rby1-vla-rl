@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import time
 import unittest
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
@@ -149,6 +150,43 @@ class StartupTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 stages.validate_destination(ds, meta, True, {"mock": False})
             stages.validate_destination(ds, meta, True, {"mock": True})
+
+    def test_same_arguments_twice_record_into_new_stamped_folders(self):
+        try:
+            import lerobot.scripts.lerobot_record as lr
+            import lerobot_robot_rby1  # noqa: F401
+        except ImportError as exc:
+            self.skipTest(str(exc))
+        roots = []
+
+        def lerobot_main():
+            roots.append(Path(stages.arg_value(sys.argv, "--dataset.root")))
+            roots[-1].mkdir(parents=True, exist_ok=True)  # LeRobotDataset.create or resume
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(stages, "install_hooks"),
+            patch.object(lr, "main", lerobot_main),
+            patch.object(stages.importlib.metadata, "version", return_value="test"),
+            patch("sys.stdin", io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
+            argv = self.valid + [f"--dataset.root={tmp}/resfit_mock"]
+            stages.main(argv)
+            time.sleep(1.1)
+            stages.main(argv)
+            self.assertEqual(len(set(roots)), 2)
+            self.assertFalse((Path(tmp) / "resfit_mock").exists())
+            for root in roots:
+                self.assertRegex(root.name, r"^resfit_mock_\d{8}_\d{6}$")
+                self.assertTrue((root.parent / (root.name + "_resfit_meta/episodes")).is_dir())
+            with patch.object(stages, "validate_destination") as check:
+                stages.main(self.valid + [f"--dataset.root={roots[0]}", "--resume=true"])
+            meta = roots[0].with_name(roots[0].name + "_resfit_meta")
+            self.assertEqual(check.call_args.args[:3], (roots[0], meta, True))
+            self.assertEqual(roots[-1], roots[0])
+            with self.assertRaisesRegex(SystemExit, "별도 경로"):
+                stages.main(self.valid + [f"--dataset.root={tmp}/rby1_connector_pilot_20261216_101500", "--resume=true"])
 
     def test_recorded_command_follows_plugin_clip(self):
         try:

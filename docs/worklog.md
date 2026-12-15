@@ -102,10 +102,10 @@
 - [ ] 실장비 `Environment` 어댑터 작성 후 `dry` → `base_only` → 보정 0 `real` 순서로 확인한다
 - [ ] 학습기 체크포인트는 개당 약 213 MB다. 200 에피소드면 약 43 GB이므로 보존 규칙을 정한다
 
-## 2026-12-15 (화) — 브랜치 통합(integration/final)
+## 2026-12-15 (화) — 브랜치 통합(review-fixes)
 
 ### 한 일
-- X(Codex)와 Y(Claude Code) 브랜치를 근거 기준으로 비교해 `integration/final`에 구성요소별로 이식했다(커밋마다 출처 브랜치와 원 해시 기록). 계획과 분석은 `docs/merge/`.
+- X(Codex)와 Y(Claude Code) 브랜치를 근거 기준으로 비교해 `review-fixes`에 구성요소별로 이식했다(커밋마다 출처 브랜치와 원 해시 기록). 계획과 분석은 `docs/merge/`.
 - 단일 진입점 `executor/robot_run.py`(mock → dry → base_only → zero → train/eval/ab/full 단계 사슬), 시도 영상, 시작 자세 목록, blind A/B(`scores.csv` 자동 기록), 전체 작업 검토(`executor/evaluation.py full`)를 붙였다.
 - 완료 기준 1~10 mock 종단 검사 `python -m rby1_resfit.e2e all`을 `verify.sh`에 넣었다. 단위 149개와 종단 10/10 통과(`docs/merge/verify_result.md`).
 - 문서 00, 02~05, 07~10, 12, 13, quickstart, README, `docs/recording_keys.md`를 통합 기준으로 맞췄다.
@@ -136,7 +136,7 @@
 ## 2026-12-15 (화) — 남은 P1 수정과 Step 4 결정 반영
 
 ### 한 일
-- `integration/final`을 origin에 백업 push했다(PR 없음).
+- 통합 브랜치를 origin에 백업 push했다(PR 없음).
 - X의 녹화 경로가 실로봇에서 동작한다는 사용자 확인에 따라 A-01 변경을 되돌렸다(`4181a72`).
 - 남은 P1과 recheck 지적을 고쳤다(`ad09a86`): R-02, E-08, M3-01, M3-03, M2-02, F2-13, F2-06, G-03, G-04, R-04, R-06. 회귀 테스트 4개 파일을 `rby1_resfit/tests/crossval_gemini/`에 썼다. **사용자 지시로 테스트와 verify는 돌리지 않았다.**
 - Step 4 결정을 반영했다(ADR-047): 빈 그리퍼 확인과 dry watchdog, stages 최소값, `full_task`(pilot_report 8번이 계산), `reset.teleop_step_rad`, `noise_clip` 3.0, `data/unify_task`.

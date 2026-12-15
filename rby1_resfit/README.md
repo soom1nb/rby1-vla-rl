@@ -25,7 +25,7 @@ python -c "import lerobot_robot_rby1 as rb; print(rb.__file__)"
 
 1. [수집 안내 §7](../docs/05_data_collection.md)에서 모의 녹화를 먼저 확인한다. 실제 장비에서는 [robot.yaml](configs/robot.yaml)에 연결할 카메라 3대의 시리얼을 설정한다. 주소, Model M 1.2, 장치 목록을 검증한다. 실장비 녹화에는 `--stage.mock=false`와 `--stage.confirm_real=true`가 모두 필요하다.
 2. 전체 시연은 정렬 시작에서 `a`를 누른다. 실장비 정렬 전용 시연은 `a`를 누른 뒤 녹화를 시작한다. 완전 체결은 `1`, 실패는 `0`이다. 단순 종료 `e`는 성공을 뜻하지 않는다. `q`로 중단한 시연은 제외한다.
-3. [검수·변환 §6, 파일럿 §8](../docs/05_data_collection.md)을 따른다. 원본 v3와 별도 JSON·NPZ를 유지한다. 검수 통과한 실제 성공 시연만 새 v2.1 데이터에 다시 번호를 붙여 넣는다. `meta/resfit_selection.json`이 원본 ID와 변환 결과를 연결한다.
+3. [검수·변환 §6, 파일럿 §8](../docs/05_data_collection.md)을 따른다. 녹화할 때마다 날짜·시간이 붙은 세션 폴더가 생기므로 먼저 `rby1_resfit.data.merge_sessions`로 합친다(LeRobot 공식 `merge_datasets`). 원본 v3와 별도 JSON·NPZ를 유지한다. 검수 통과한 실제 성공 시연만 새 v2.1 데이터에 다시 번호를 붙여 넣는다. `meta/resfit_selection.json`이 원본 ID와 변환 결과를 연결한다.
 4. [π0.5 학습·서빙](../docs/06_pi05_finetune_eval.md)에 따라 파일럿과 본 학습을 분리한다. 전체 작업 시연의 앞부분도 π0.5 학습에 사용한다. 이후 RL에는 원본 v3의 정렬 이후 구간만 사용한다.
 
 ## 3. 오프라인 RL 버퍼 만들기
@@ -36,7 +36,7 @@ python -c "import lerobot_robot_rby1 as rb; print(rb.__file__)"
 
 ```bash
 run="$HOME/rb_runs/connector_01"
-raw="$HOME/rb_data/rby1_connector_insertion"
+raw="$HOME/rb_data/rby1_connector_insertion_merged_20261216"   # merge_sessions 출력(docs/05 §6)
 mkdir -p "$run/online"
 python -m rby1_resfit.tools.capture_port_pairs --output "$run/pairs.npz"   # 로봇 상태 읽기만
 python -m rby1_resfit.tools.calibrate_port "$run/pairs.npz" "$run/port.npz"
