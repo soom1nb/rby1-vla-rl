@@ -150,3 +150,18 @@
 - [ ] 전체 `./verify.sh`를 돌려 새 테스트를 포함해 확인한다(미실행)
 - [ ] safety.yaml의 null 값(`reset.teleop_step_rad`, `full_task`, 기존 한계값)을 파일럿 데이터로 채우고 승인한다
 - [ ] push와 PR(승인 후)
+
+## 2026-12-15 (화) — 전체 verify와 recheck 3
+
+### 한 일
+- 사용자 허가로 테스트와 `./verify.sh`(mock만)를 돌렸다. 1회차 e2e 5 실패(사전계산 safety 기본값, e2e 하네스 수정), 2회차 e2e 10 실패(LeRobot `Robot.__del__`의 disconnect, `HoldRby1`에서 막음), 3·4회차 전부 통과. 최종 `f41d8c6`: 단위 197 OK, smoke OK, e2e 10/10.
+- S-10 결정 반영: `target_noise`·`exploration_noise` 0.5(rl.yaml 한 값, ADR-048).
+- Gemini recheck 3(S-01, S-02, S-03, S-05만): 세 건 동의, S-05 부분 동의. 새 지적 T-01(cancel 예외 시 미확인 정지)을 고쳤다.
+
+### 결정
+- ADR-048.
+
+### 다음 할 일
+- [ ] PR(승인 후)
+- [ ] 파일럿 녹화 → `pilot_report --port`로 safety.yaml 값 계산 → 승인 → dry
+- [ ] K24(`cancel_control` 이중 호출) 확인, H-02·H-03·H-04 결정
