@@ -1,21 +1,21 @@
 # verify 결과 (Step 5 완료 기준 1~10, mock)
 
-- 생성: 2026-12-15T11:51:36+09:00, `./verify.sh` → `python -m rby1_resfit.e2e all`
-- 코드: `bf03de3` + rby1_resfit 미커밋 변경(이후 `d52113e`, `942be0a`로 그대로 커밋, 코드 재실행 안 함), Python 3.12.3, LeRobot(third_party) 0.6.2, openpi 환경 있음
+- 생성: 2026-12-15T12:03:33+09:00, `./verify.sh` → `python -m rby1_resfit.e2e all`
+- 코드: `578e7f0`, Python 3.12.3, LeRobot(third_party) 0.6.2, openpi 환경 있음
 - 로봇·외부 서버에 접속하지 않는다. 10번의 실장비 단계 거부 검사는 접속 함수를 예외로 막은 상태에서 돌렸다.
 
 | # | 기준 | 결과 | 시간(s) | 검사 수 |
 |---|---|---|---|---|
-| 1 | 녹화(mock)→QA→v3→v2.1 변환→norm stats(CPU) | 통과 | 41.1 | 10/10 |
-| 2 | mock policy 서버(ZMQ) | 통과 | 4.0 | 4/4 |
-| 3 | base_only 동기 실행(mock env) | 통과 | 4.7 | 4/4 |
-| 4 | 포트 보정(기록→계산) | 통과 | 1.4 | 3/3 |
-| 5 | 시연 a_base 사전계산→init.pt | 통과 | 13.7 | 3/3 |
-| 6 | 보정 0 실행에서 q_cmd==a_base 정확히 일치 | 통과 | 3.0 | 2/2 |
-| 7 | train 반복(시도→판정→learner→체크포인트 교체(1 에피소드 지연)→재개) | 통과 | 5.7 | 4/4 |
-| 8 | eval과 A/B | 통과 | 5.5 | 5/5 |
-| 9 | residual 포함 실시간 전체 작업(mock) | 통과 | 4.8 | 3/3 |
-| 10 | 안전: placeholder 거부, 한계 위반 주입→F8, 단계 강제 우회 불가, 정지 경로에서 disconnect 미사용 | 통과 | 2.0 | 15/15 |
+| 1 | 녹화(mock)→QA→v3→v2.1 변환→norm stats(CPU) | 통과 | 37.5 | 10/10 |
+| 2 | mock policy 서버(ZMQ) | 통과 | 3.5 | 4/4 |
+| 3 | base_only 동기 실행(mock env) | 통과 | 4.1 | 4/4 |
+| 4 | 포트 보정(기록→계산) | 통과 | 1.2 | 3/3 |
+| 5 | 시연 a_base 사전계산→init.pt | 통과 | 12.5 | 3/3 |
+| 6 | 보정 0 실행에서 q_cmd==a_base 정확히 일치 | 통과 | 2.6 | 2/2 |
+| 7 | train 반복(시도→판정→learner→체크포인트 교체(1 에피소드 지연)→재개) | 통과 | 5.0 | 4/4 |
+| 8 | eval과 A/B | 통과 | 4.9 | 5/5 |
+| 9 | residual 포함 실시간 전체 작업(mock) | 통과 | 4.2 | 3/3 |
+| 10 | 안전: placeholder 거부, 한계 위반 주입→F8, 단계 강제 우회 불가, 정지 경로에서 disconnect 미사용 | 통과 | 1.8 | 15/15 |
 
 ## 1. 녹화(mock)→QA→v3→v2.1 변환→norm stats(CPU)
 
@@ -26,7 +26,7 @@
 - [통과] 공식 변환기 v3→v2.1: v2.1, 2개 에피소드, 최종 지시문 1개 — frames 420
 - [통과] 변환 입력 v3와 별도 기록은 변경되지 않음(전후 해시)
 - [통과] openpi 검사가 mock 표시 에피소드를 거부(connector_dataset.verify_dataset) — exit 1
-- [통과] openpi 공식 compute_norm_stats.py(CPU): state·actions 16차원, 유한값 — 12 s
+- [통과] openpi 공식 compute_norm_stats.py(CPU): state·actions 16차원, 유한값 — 10 s
 - [통과] resfit_selection.sha256 = 변환 결과 resfit_selection.json 해시
 - [통과] 공식 레포(rby1-openpi)에 파일이 생기거나 바뀌지 않음
 - 참고: 개발PC는 LeRobot을 PYTHONPATH로 불러 패키지 메타데이터가 없다. 녹화 래퍼가 기록하는 lerobot 버전용으로 임시 dist-info(shim/)를 둔다. UPC 설치본에는 필요 없다
@@ -34,7 +34,7 @@
 
 ## 2. mock policy 서버(ZMQ)
 
-- [통과] 공식 Pi05ZMQPolicyServer + 가짜 정책 기동, ping과 checkpoint 확인 — 4.0 s
+- [통과] 공식 Pi05ZMQPolicyServer + 가짜 정책 기동, ping과 checkpoint 확인 — 3.5 s
 - [통과] 응답 chunk float32 [40,16], 가짜 정책 값과 일치
 - [통과] 다른 checkpoint ID는 거부
 - [통과] ChunkPolicy: 40행 중 0..19만 쓰고 20스텝마다 재요청(k=20) — requests 3 for 41 steps
@@ -89,14 +89,14 @@
 - [통과] 레포 safety.yaml(placeholder·미승인)은 실행 승인 거부 — [결정 필요] safety.yaml 값이 비어 있다: limits.torque_nm.right, limits.torque_nm.left, limits.current_a.right, limits.current_a.le
 - [통과] base_only --real, 레포 safety.yaml(placeholder): 접속 전에 거부 — [run] 실행 거부. [결정 필요] safety.yaml 값이 비어 있다: limits.torque_nm.right, limits.torque_nm.left, limits.cur
 - [통과] base_only --real, mock safety.yaml(승인자 mock): 접속 전에 거부 — [run] 실행 거부. [결정 필요] safety.yaml 값이 비어 있다: approved_by, approved_date
-- [통과] 단계 기록 없음: dry --real 접속 전에 거부 — [run] dry 거부: 같은 설정의 mock 통과 기록(증거 파일 포함)이 없다 (code bf03de33a3b8, safety 8c8305a1e064, 보정 156efa1317
-- [통과] 단계 기록 없음: base_only --real 접속 전에 거부 — [run] base_only 거부: 같은 설정의 dry 통과 기록(증거 파일 포함)이 없다 (code bf03de33a3b8, safety 8c8305a1e064, 보정 156ef
-- [통과] 단계 기록 없음: zero --real 접속 전에 거부 — [run] zero 거부: 같은 설정의 base_only 통과 기록(증거 파일 포함)이 없다 (code bf03de33a3b8, safety 8c8305a1e064, 보정 156e
-- [통과] 단계 기록 없음: train --real 접속 전에 거부 — [run] train 거부: 같은 설정의 zero 통과 기록(증거 파일 포함)이 없다 (code bf03de33a3b8, safety 8c8305a1e064, 보정 156efa13
-- [통과] 단계 기록 없음: eval --real 접속 전에 거부 — [run] eval 거부: 같은 설정의 zero 통과 기록(증거 파일 포함)이 없다 (code bf03de33a3b8, safety 8c8305a1e064, 보정 156efa131
-- [통과] 단계 기록 없음: full --real 접속 전에 거부 — [run] full 거부: 같은 설정의 zero 통과 기록(증거 파일 포함)이 없다 (code bf03de33a3b8, safety 8c8305a1e064, 보정 156efa131
+- [통과] 단계 기록 없음: dry --real 접속 전에 거부 — [run] dry 거부: 같은 설정의 mock 통과 기록(증거 파일 포함)이 없다 (code 578e7f03366f, safety 8c8305a1e064, 보정 156efa1317
+- [통과] 단계 기록 없음: base_only --real 접속 전에 거부 — [run] base_only 거부: 같은 설정의 dry 통과 기록(증거 파일 포함)이 없다 (code 578e7f03366f, safety 8c8305a1e064, 보정 156ef
+- [통과] 단계 기록 없음: zero --real 접속 전에 거부 — [run] zero 거부: 같은 설정의 base_only 통과 기록(증거 파일 포함)이 없다 (code 578e7f03366f, safety 8c8305a1e064, 보정 156e
+- [통과] 단계 기록 없음: train --real 접속 전에 거부 — [run] train 거부: 같은 설정의 zero 통과 기록(증거 파일 포함)이 없다 (code 578e7f03366f, safety 8c8305a1e064, 보정 156efa13
+- [통과] 단계 기록 없음: eval --real 접속 전에 거부 — [run] eval 거부: 같은 설정의 zero 통과 기록(증거 파일 포함)이 없다 (code 578e7f03366f, safety 8c8305a1e064, 보정 156efa131
+- [통과] 단계 기록 없음: full --real 접속 전에 거부 — [run] full 거부: 같은 설정의 zero 통과 기록(증거 파일 포함)이 없다 (code 578e7f03366f, safety 8c8305a1e064, 보정 156efa131
 - [통과] 진짜 mock 통과 뒤 위조 dry 통과 기록(증거 없음, 기준 미달 증거)은 인정되지 않음 — ['mock']
-- [통과] 그 상태에서 base_only --real 접속 전에 거부 — [run] base_only 거부: 같은 설정의 dry 통과 기록(증거 파일 포함)이 없다 (code bf03de33a3b8, safety 8c8305a1e064, 보정 156ef
+- [통과] 그 상태에서 base_only --real 접속 전에 거부 — [run] base_only 거부: 같은 설정의 dry 통과 기록(증거 파일 포함)이 없다 (code 578e7f03366f, safety 8c8305a1e064, 보정 156ef
 - [통과] 단계 건너뛰기·기준 완화 CLI 옵션 없음
 - [통과] 첫 명령 뒤 토크·전류 한계 위반 주입 → F8로 저장(결과 0), 사유 기록 — torque/current
 - [통과] 정지 경로: cancel(cancel_control) 호출, disconnect 0회 — {'disconnect': 0, 'cancel': 8}
