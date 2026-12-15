@@ -141,7 +141,7 @@ class StageRecorder:
     def begin_save(self, episode_index: int) -> EpisodeState:
         with self._lock:
             ep = self._cur
-            if self.events.get("stop_recording"):
+            if self.events.get("stop_recording") and not self._kept(ep):
                 ep.outcome = "aborted"
             ep.index = episode_index
             self._cur = EpisodeState()
@@ -221,6 +221,9 @@ class StageRecorder:
             and now - self._cur.last_frame_time < self.active_window_s
         )
 
+    def _kept(self, ep: EpisodeState) -> bool:
+        return self._resetting and ep.outcome in ("success", "failure", "timeout")
+
     def on_key(self, ch: str) -> None:
         now = time.time()
         with self._lock:
@@ -229,6 +232,12 @@ class StageRecorder:
                 return
             if control == "esc":
                 ch = "q"  # the abort marker understood by QA and edit_stage_meta
+                if self._kept(self._cur):
+                    # Pressed in the reset after a verdict: end the session, keep the saved demo's verdict.
+                    from lerobot.utils.keyboard_input import apply_recording_control
+
+                    apply_recording_control(control, self.events)
+                    return
             if self._cur.outcome == "success" and ch in ("1", "a"):
                 return
             self._cur.keys.append({"key": ch, "wall_time": now, "frame": self._cur.frames - 1})
