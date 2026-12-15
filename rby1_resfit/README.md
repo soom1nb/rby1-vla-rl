@@ -79,18 +79,19 @@ python -m rby1_resfit.executor.run shadow --checkpoint "$run/step_01.pt" \
 
 ## 6. 실장비 실행기
 
-[실행기](executor/robot_run.py)는 `dry` → `base_only` → `zero` → `train`(그 뒤 `eval`, `ab`) 순서만 허용한다. 앞 단계 통과 기록이 없거나 [safety.yaml](configs/safety.yaml)에 빈 값(null)이 있으면 시작하지 않는다. 명령 단계는 `--real`, robot.yaml `executor.allow_real: true`, safety.yaml 승인자·날짜가 모두 필요하다. 단계 기준과 정지 절차는 [안전 §0, §2](../docs/08_safety.md), 키와 명령 예는 [런북](../docs/09_operations_runbook.md)에 있다. learner는 옆PC GPU에서 [learner 서비스](rl/learner_service.py)로 돈다(CUDA 필수).
+[실행기](executor/robot_run.py)는 `mock` → `dry` → `base_only` → `zero` → `train`·`eval`·`ab`·`full` 순서만 허용한다(ADR-039, ADR-043). `mock`은 로봇에 접속하지 않고 이 코드 버전으로 모든 송신 단계를 대역으로 한 번 돌려 `dry`를 연다. 앞 단계 통과 기록이 없거나 [safety.yaml](configs/safety.yaml)에 빈 값(null)이 있으면 시작하지 않는다. 접속 단계(dry 포함)는 `--real`, robot.yaml `executor.allow_real: true`, safety.yaml 승인자·날짜가 모두 필요하다. 실로봇 `ab`는 평가용 시작 자세 목록(`--catalogue`, `--start-tolerance`)이 필요하다(ADR-044). UPC에 git이 없으면 배포 전에 `python -m rby1_resfit.tools.deploy_stamp`로 코드 버전 스탬프를 만든다(ADR-045). 단계 기준과 정지 절차는 [안전 §0, §2](../docs/08_safety.md), 키와 명령 예는 [런북](../docs/09_operations_runbook.md), A/B와 전체 작업 기록은 [평가 §5](../docs/10_evaluation_protocol.md)에 있다. learner는 옆PC GPU에서 [learner 서비스](rl/learner_service.py)로 돈다(CUDA 필수).
 
-로봇 없이 전체 흐름을 보려면 모의 파일을 만들고 `--mock`으로 실행한다. 모의 기록은 실장비 단계를 열지 않는다.
+로봇 없이 확인하는 명령이다. 모의 기록은 `dry`만 열고 실장비 단계 기록은 남기지 않는다.
 
 ```bash
+# [개발PC 또는 UPC] cd <레포 루트>
+./verify.sh                                                   # 단위 테스트 + 완료 기준 1~10(docs/merge/verify_result.md)
+python -m rby1_resfit.e2e 7                                   # 완료 기준 하나만
+python -m rby1_resfit.executor.robot_run mock --run "$(mktemp -d)"   # 송신 단계 전부를 대역으로 한 번
 d=$(mktemp -d)/mock
 python -m rby1_resfit.executor.robot_run mock-setup --output "$d"
-C="--mock --run $d/run --calibration $d/port.npz --safety $d/safety.yaml --stage-log $d/stage_log.jsonl"
-python -m rby1_resfit.executor.robot_run dry $C --seconds 2
-python -m rby1_resfit.executor.robot_run base_only $C --attempts 2 --mock-verdicts 1,05
-python -m rby1_resfit.executor.robot_run zero $C --checkpoint "$d/init.pt" --attempts 2
-python -m rby1_resfit.executor.robot_run train $C --learner "$d/learner" --demos "$d/demos" \
+C="--mock --calibration $d/port.npz --safety $d/safety.yaml --init $d/init.pt"
+python -m rby1_resfit.executor.robot_run base_only $C --run "$d/base" --mock-verdicts 1,05
+python -m rby1_resfit.executor.robot_run train $C --run "$d/train" --learner "$d/learner" --demos "$d/demos" \
   --rl-config "$d/rl.yaml" --episodes 3 --mock-verdicts 1,s,05
 ```
-

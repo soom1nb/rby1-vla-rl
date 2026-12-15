@@ -71,6 +71,8 @@ class RobotRunTests(unittest.TestCase):
             (["base_only", "--safety", approved, "--mock", "--real"], "--mock"),
             (["dry", "--safety", approved, "--real", "--config", config], "mock → dry"),
             (["zero", "--safety", approved, "--real", "--config", config], "base_only"),
+            (["ab", "--safety", approved, "--real", "--config", config, "--checkpoint", f["init.pt"],
+              "--ab-dir", self.root / "plan"], "시작 자세 목록"),
         ]
         for extra, message in cases:
             with self.subTest(extra=extra), self.assertRaises(SystemExit) as caught:

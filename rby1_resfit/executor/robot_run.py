@@ -45,6 +45,7 @@ from ..rl.train import digest
 from ..safety.checks import Rejected, SystemFault, check
 from ..safety.config import DEFAULT as SAFETY
 from ..safety.config import Incomplete, load_safety, mock_values
+from ..tools.deploy_stamp import stamped_version
 from ..tools.episode_logger import EpisodeVideo
 from ..tools.sample_starts import StartCheck
 from ..tools.sample_starts import load as load_catalogue
@@ -71,7 +72,10 @@ ZERO_CHECK = "Nonzero proposal in zero check"
 
 
 def code_version() -> str:
-    """HEAD commit, plus a hash of uncommitted changes under rby1_resfit. 'unknown' outside git."""
+    """HEAD commit, plus a hash of uncommitted changes under rby1_resfit.
+
+    Without git, the deployed stamp (tools/deploy_stamp.py, ADR-045). 'unknown' if neither.
+    """
 
     def git(*args):
         return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout
@@ -81,7 +85,7 @@ def code_version() -> str:
         changes = git("status", "--porcelain", "--untracked-files=all", "--", "rby1_resfit")
         changes += git("diff", "HEAD", "--", "rby1_resfit")
     except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+        return stamped_version(REPO)
     return head if not changes else f"{head}+{hashlib.sha256(changes.encode()).hexdigest()[:12]}"
 
 
@@ -158,7 +162,7 @@ class StageLog:
 
     def require(self, stage: str, key: dict, safety) -> None:
         if key["code"] == "unknown":
-            raise SystemExit("[run] 코드 버전을 알 수 없다(git 저장소가 아니다). 단계 기록을 남길 수 없다")
+            raise SystemExit("[run] 코드 버전을 알 수 없다(git도 deploy_stamp.json도 없다). 단계 기록을 남길 수 없다")
         need = REQUIRES[stage]
         if need and need not in self.passes(key, safety):
             raise SystemExit(
@@ -801,6 +805,8 @@ def build(args, stage: str) -> Context:
     starts = None
     if (catalogue is None) != (tolerance is None):
         raise SystemExit("[run] --catalogue와 --start-tolerance(실측 양수 4개)는 함께 쓴다")
+    if stage == "ab" and not args.mock and catalogue is None:
+        raise SystemExit("[run] 실로봇 A/B는 평가용 시작 자세 목록(--catalogue, --start-tolerance)이 필요하다(ADR-044)")
     if catalogue is not None:
         try:
             data = load_catalogue(catalogue, "evaluation" if stage == "ab" else "train", ModelM(), port)
@@ -1022,7 +1028,8 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--ab-dir", type=Path, required=True, help="folder with ab_key.json from ab_assign plan")
         if name in ("train", "eval", "ab"):
             s.add_argument("--catalogue", type=Path,
-                           help="start catalogue from tools.sample_starts: train split for train/eval, evaluation for ab")
+                           help="start catalogue from tools.sample_starts: train split for train/eval, evaluation for ab "
+                                "(required for a real ab)")
             s.add_argument("--start-tolerance", type=float, nargs=4, metavar=("XYZ_M", "ROT_RAD", "JOINT_RAD", "GRIP"),
                            help="measured positive tolerances of the manual start, required with --catalogue")
     return p
@@ -1048,7 +1055,7 @@ def main(argv=None) -> None:
         records.parent.mkdir(parents=True, exist_ok=True)
         key = {"code": code_version()}
         if key["code"] == "unknown":
-            raise SystemExit("[run] 코드 버전을 알 수 없다(git 저장소가 아니다)")
+            raise SystemExit("[run] 코드 버전을 알 수 없다(git도 deploy_stamp.json도 없다)")
         log = StageLog(STAGE_LOG)
         log.record("mock", key, False, status="started")
         passed, rows = stage_mock(run)

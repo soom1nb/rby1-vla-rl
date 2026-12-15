@@ -70,7 +70,7 @@ R="python -m rby1_resfit.executor.robot_run"
 $R mock --run ~/rb_runs/mock          # 로봇 미접속. 이 코드 버전으로 한 번. dry를 연다
 C="--run $HOME/rb_runs/<run> --calibration calib/port.npz --init ~/rb_runs/<run>/init.pt --checkpoint-id <id>
    --pi05-host <옆PC IP> --config rby1_resfit/configs/robot.local.yaml --real"
-S="--catalogue ~/rb_runs/<run>/train_starts.json --start-tolerance <m> <rad> <rad> <grip>"   # 선택
+S="--catalogue ~/rb_runs/<run>/train_starts.json --start-tolerance <m> <rad> <rad> <grip>"   # train·eval은 선택
 $R dry $C
 $R base_only $C
 $R zero $C
@@ -79,7 +79,14 @@ $R eval $C --learner <user>@<옆PC>:~/rb_runs/<run> $S
 $R full $C --attempts 10                                       # π0.5 단독 전체 작업
 $R full $C --attempts 10 --checkpoint <actor 스냅숏>            # residual 포함 전체 작업
 $R ab $C --ab-dir <ab_assign plan 폴더> --checkpoint <actor 스냅숏> \
-   --catalogue ~/rb_runs/<run>/eval_starts.json --start-tolerance <m> <rad> <rad> <grip>
+   --catalogue ~/rb_runs/<run>/eval_starts.json --start-tolerance <m> <rad> <rad> <grip>   # 실로봇 ab는 필수(ADR-044)
+```
+
+**UPC에 git이 없을 때**(ADR-045): 단계 기록 키에 코드 버전이 필요하다. 개발 PC에서 커밋한 뒤 배포 직전에 스탬프를 만들어 함께 복사한다. UPC에서 파일을 고치면 키가 바뀌어 앞 단계 통과가 다시 필요하다.
+
+```bash
+# [개발PC] cd ~/rby1-vla-rl
+python -m rby1_resfit.tools.deploy_stamp      # deploy_stamp.json: 커밋과 rby1_resfit 파일 sha256
 ```
 
 ## 4. 에피소드 로그 형식

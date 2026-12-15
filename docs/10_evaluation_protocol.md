@@ -67,7 +67,7 @@ python -m rby1_resfit.tools.ab_assign plan results/eval --pairs 30 --seed 1223 -
 
 - 새 폴더에 `scores.csv`, `ab_key.json`, `full.csv`가 생긴다. 기존 폴더는 덮어쓰지 않는다.
 - `--seed`는 시작 조건 추출을 재현하는 값이다. 같은 쌍의 두 행은 `start_id`와 `reset_seed`가 같다. 라벨별 정책과 A/B 실행 순서는 각각 별도의 난수 추첨으로 정한다. 재실행해도 배정은 달라지므로 키를 보존한다.
-- 실제 실험에는 `tools/sample_starts.py`로 만든 평가용 시작 자세 목록과 포트 보정 파일을 `--catalogue eval_starts.json --calibration port.npz`로 지정한다. 도구는 학습용 목록과 겹치는 자세를 쓰지 않는다. 생략한 예시는 리셋 시드와 ID만 만들며 실제 자세 분포는 확인하지 못한다.
+- 실제 실험에는 `tools/sample_starts.py`로 만든 평가용 시작 자세 목록과 포트 보정 파일을 `--catalogue eval_starts.json --calibration port.npz`로 지정한다. 실로봇 `robot_run ab`는 목록이 없으면 거부한다(ADR-044). 도구는 학습용 목록과 겹치는 자세를 쓰지 않는다. 생략한 예시는 리셋 시드와 ID만 만들며 실제 자세 분포는 확인하지 못한다.
 - 시행은 `python -m rby1_resfit.executor.robot_run ab --plan results/eval ... --catalogue eval_starts.json --start-tolerance ...`로 실행한다(`docs/09` 명령 블록). 실행기는 판정자에게 A/B만 보여 주고, `scores.csv`의 `result`, `failure_code`, `steps`, `safety_events`, `front_video`, `left_video`, `note`를 시행 순서대로 채운다. note는 중립 문구(`operator x`, `system stop (see run log)`)만 쓴다. 재개할 때 기존 행이 실행 기록(cycle_log)과 다르거나 설정(`evaluation_setup.json`)이 바뀌었으면 거부한다.
 - 실행 담당자는 봉인 파일의 `trial`과 `policy`를 사용하고 판정자에게는 A/B만 표시한다. 동일한 체크포인트, 안전 설정, 캘리브레이션 ID와 시작 자세를 별도 기록한다. CSV 자체로 물리적 시작 상태의 일치 여부를 검증할 수는 없다.
 

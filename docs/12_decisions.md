@@ -192,6 +192,7 @@
 - 2026-12-14 / 확정 / 사용자
 - 결정: `rl.learner_service`는 옆PC GPU에서 돈다. CUDA가 없거나 `--device`가 cuda가 아니면 경고를 출력하고 실행을 거부한다(종료 코드 2). CPU 대체 실행은 없다.
 - 실행기 쪽 actor 추론: UPC 실행기 프로세스 안에서 actor 스냅숏을 읽어 추론한다(Claude 구현안, Q7 참고). 통합본의 `dry`는 actor를 읽지 않는다(ADR-039). UPC actor 추론 시간을 어느 단계 기록으로 확인할지는 [결정 필요](Q7).
+- 2026-12-15 사용자 확정: actor는 매 에피소드 갱신한다. learner가 끝나지 않았으면 직전 스냅숏으로 다음 시도를 한다(ADR-029, `executor/exchange.py` `receive(max_lag=1)`).
 
 ### ADR-029 learner 지연 1 에피소드 허용과 사이클 로그
 - 2026-12-14 / 확정 / 사용자
@@ -290,11 +291,24 @@
   - 단계 기록 키: `mock`은 코드(git 커밋 + `rby1_resfit` 변경 해시)만, dry부터는 코드, safety.yaml digest, 포트 보정 ID, π0.5 체크포인트 ID, init.pt sha256, mock 여부. 통과는 증거 파일 sha256과 `safety.yaml` `stages` 기준을 다시 확인해야 인정된다. 형식이 맞지 않는 증거는 통과가 아니다. 사슬 단계를 다시 시작하면 그 뒤 통과가 취소된다.
   - watchdog(ADR-037)은 시도와 리셋마다 켜고 끈다.
   - 접속할 때 로봇 DB를 쓰지 않는다: `HoldRby1.configure()`는 저역통과 `joint_position_command.cutoff_frequency`를 읽어 5.0인지 확인만 하고, 다르면 시작하지 않는다(`set_parameter` 미사용).
-  - 시도마다 front·left 영상(`tools/episode_logger.py`)을 남긴다. train·eval·ab는 시작 자세 목록(`tools/sample_starts.py`, `--catalogue`와 실측 허용 오차 4개)을 선택적으로 받고, 첫 명령 전에 수동 리셋 자세를 확인한다.
+  - 시도마다 front·left 영상(`tools/episode_logger.py`)을 남긴다. train·eval·ab는 시작 자세 목록(`tools/sample_starts.py`, `--catalogue`와 실측 허용 오차 4개)을 받고(실로봇 ab는 필수, ADR-044), 첫 명령 전에 수동 리셋 자세를 확인한다.
   - A/B는 `robot_run ab`가 `ab_assign` 계획 폴더의 `scores.csv`를 순서대로 채운다. 실험 설정에 묶이고(`evaluation_setup.json`), 재개할 때 앞선 결과를 `cycle_log.jsonl`과 대조한다. 판정자가 보는 메모에는 오류 문구를 쓰지 않는다(정책 정체 노출 방지).
   - learner 점수(`eval_scores.json`)는 실행기 `cycle_log.jsonl`의 eval 기록에서 만든다. mock과 전체 작업 기록은 점수에서 뺀다.
   - 검증: `python -m rby1_resfit.e2e <1..10|all>`가 완료 기준 1~10을 mock으로 돌리고, `./verify.sh`가 단위 테스트 다음에 전부 실행해 `docs/merge/verify_result.md`를 쓴다.
-  - Claude가 정한 값(사용자가 원하면 뺀다): mock 운영자 대역(`MockDriver`)은 20회 시도 뒤 `q`, 리셋 검사의 스텝 비교 여유 1e-6 rad(float32 반올림), 텔레옵 명령의 스텝 한계는 리셋 속도가 아니라 `limits.step`.
+  - Claude가 정한 값(사용자가 원하면 뺀다): mock 운영자 대역(`MockDriver`)은 20회 시도 뒤 `q`, 리셋 검사의 스텝 비교 여유 1e-6 rad(float32 반올림), 텔레옵 명령의 스텝 한계는 리셋 속도가 아니라 `limits.step`. 앞의 하나는 mock 전용이고, 뒤의 둘은 실기 리셋(`executor/rby1_env.py:200`)과 텔레옵(`:273`) 검사에 쓰인다.
+
+### ADR-044 지시문이 섞인 데이터와 실로봇 A/B 시작 자세
+- 2026-12-15 / 확정 / 사용자
+- 옛 지시문으로 녹화한 에피소드는 운영자가 실제 동작 순서를 기록한다: `python -m rby1_resfit.data.edit_stage_meta --meta-dir <DIR> --episode N --task-order final|legacy`. QA는 `final`이면 받아 변환 때 최종 지시문으로 통일하고, `legacy`(옛 순서)이거나 기록이 없으면 제외한다. 최종 지시문으로 녹화한 에피소드는 기록이 필요 없다.
+- QA 결과(`qa_episodes` 출력과 `meta/resfit_selection.json`의 `episodes`)에 에피소드마다 상태, 녹화 지시문, `task_order`, 지시문 처리(`final` 또는 `unified to task_prompt`), 제외 사유를 남긴다.
+- 실로봇 `robot_run ab`는 평가용 시작 자세 목록(`--catalogue`, `--start-tolerance`)이 없으면 접속 전에 거부한다. mock은 그대로 선택이다.
+- Claude 구현 선택(사용자가 원하면 뺀다): 옛 지시문 에피소드에 순서 기록이 없으면 받지 않고 제외한다.
+
+### ADR-045 git이 없는 UPC의 코드 버전
+- 2026-12-15 / 대체 방법 준비 / 사용자 요청(UPC git 여부는 확인 중)
+- git이 있으면 지금처럼 커밋 + `rby1_resfit` 변경 해시를 쓴다.
+- git이 없으면 개발 PC에서 배포 전에 `python -m rby1_resfit.tools.deploy_stamp`로 `deploy_stamp.json`(커밋과 `rby1_resfit` 추적 파일의 sha256)을 만들어 함께 복사한다. `robot_run`은 파일을 다시 해시해 모두 같으면 커밋을, 바뀌었거나 새 `.py`가 있으면 `커밋+해시`를 단계 키로 쓴다. 둘 다 없으면 지금처럼 실행을 거부한다.
+- Claude 구현 선택(사용자가 원하면 뺀다): 커밋하지 않은 변경이 있으면 스탬프를 만들지 않는다. 배포 후 파일 변경을 해시로 잡는다.
 
 ## 2. 미결 질문
 
@@ -306,7 +320,7 @@
 | ~~Q4~~ | 단계 키 입력 → **해결: 보조자 키보드**(ADR-023) | – | – | `docs/05` §3-1 |
 | Q5 | 전체 FT와 LoRA 중 선택(GPU서버 VRAM) | 선임 | 12/16 | `docs/06` §1 |
 | Q6 | 옆PC VRAM: π0.5 서버와 learner를 함께 돌릴 수 있는지(actor는 UPC로 옮김, ADR-028) | 선임 | 12/17 | `docs/07` §7 |
-| Q7 | actor 추론 위치 → 구현안: UPC 실행기 안에서 스냅숏 추론(ADR-028). 통합본 dry는 actor를 읽지 않으므로 지연 확인 방법을 정한다 [결정 필요] | 나 | 12/17 | `docs/03` §2 |
+| Q7 | actor 추론 위치 → 구현안: UPC 실행기 안에서 스냅숏 추론(ADR-028). 갱신은 매 에피소드, 1 에피소드 지연 허용으로 확정(2026-12-15). 남은 것: 통합본 dry는 actor를 읽지 않으므로 UPC 추론 지연 확인 방법을 정한다 [결정 필요] | 나 | 12/17 | `docs/03` §2 |
 | Q8 | 자동 규칙 수치(g, d, N), T_max, 시작 조건 오프셋. 후보는 `pilot_report` safety_candidates, 값은 safety.yaml `gate` | 나 | 12/16~17(시연 분포 확인 후) | `docs/04` |
 | Q9 | action_scale, 안전 한계 수치 승인(safety.yaml `approved_by`) | 선임 | 12/18 | `docs/07` §5, `docs/08` §1 |
 | ~~Q10~~ | deadman 방식 → **해결: 장치 없음. 보조자 EMO + `s` 키**(ADR-034) | – | – | `docs/08` §2 |
