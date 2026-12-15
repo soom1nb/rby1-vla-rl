@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -133,6 +134,7 @@ class Trainer:
         with NamedTemporaryFile(dir=path.parent) as tmp:
             torch.save(data, tmp)
             tmp.flush()
+            os.fsync(tmp.fileno())
             path.hardlink_to(tmp.name)
 
 
