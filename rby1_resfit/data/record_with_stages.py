@@ -26,7 +26,6 @@ from unittest.mock import patch
 
 import yaml
 
-from rby1_resfit.data.key_listener import StdinKeyListener
 from rby1_resfit.data.stage_recorder import HELP, StageRecorder
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "robot.yaml"
@@ -282,8 +281,8 @@ def install_hooks(lr: Any, recorder: StageRecorder, mock: bool, stack: ExitStack
         stack.enter_context(patch.object(lr, "make_teleoperator_from_config", mock_teleop))
 
     def init_keyboard_listener(*args: Any, **kwargs: Any) -> Any:
-        # LeRobot 0.6 also consumes stdin over SSH, racing our listener.
-        # Provide its event API while retaining exactly one terminal reader.
+        # The wrapper already started LeRobot's terminal reader before device setup.
+        # Share events without starting a second listener or a global keyboard hook.
         return None, recorder.events
 
     stack.enter_context(patch.object(lr, "init_keyboard_listener", init_keyboard_listener))
@@ -345,7 +344,7 @@ def main(argv: list[str] | None = None) -> None:
     mode, task = stage["mode"], cfg["task_prompt"]
     if task != yaml.safe_load(DEFAULT_CONFIG.read_text())["task_prompt"]:
         sys.exit("[stage] 로컬 설정의 task_prompt를 configs/robot.yaml의 최종 지시문으로 갱신하세요(ADR-035)")
-    if not mock and not StdinKeyListener.available():
+    if not mock and not sys.stdin.isatty():
         sys.exit("[stage] 실장비 녹화에는 보조자 키를 입력할 터미널(TTY)이 필요하다")
 
     import lerobot_robot_rby1  # noqa: F401  (registers --robot.type=rby1)
@@ -385,8 +384,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     with ExitStack() as stack:
         install_hooks(lr, recorder, mock, stack)
-        if StdinKeyListener.available():
-            listener = StdinKeyListener(recorder.on_key)
+        if sys.stdin.isatty():
+            from rby1_resfit.data.recording_keys import RecordingKeys
+
+            listener = RecordingKeys(recorder)
             listener.start()
             stack.callback(listener.stop)
         print(f"[stage] mode={mode} mock={mock} lerobot={importlib.metadata.version('lerobot')}")
