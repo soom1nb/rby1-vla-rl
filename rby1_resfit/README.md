@@ -1,6 +1,6 @@
 # VLA-RL Project 12 · RB-Y1 왼손 삽입
 
-오른손으로 커넥터를 집어 왼손에 건넨 뒤 오른손은 보드를 지지한다. π0.5가 전체 작업의 16차원 목표를 생성한다. 정렬부터 체결까지 ResFiT가 **왼팔 7개 관절만** 보정한다. 이 폴더와 같은 저장소의 `rby1-openpi`, `rby1-lerobot`, `third_party/lerobot_conversion`을 함께 사용한다.
+왼손으로 커넥터를 집고 오른손으로 헤드를 잡아 왼손에 다시 건넨다. 오른손으로 보드를 지지하며 왼손으로 삽입한다. π0.5가 전체 작업의 16차원 목표를 생성한다. 정렬부터 체결까지 ResFiT가 **왼팔 7개 관절만** 보정한다. 이 폴더와 같은 저장소의 `rby1-openpi`, `rby1-lerobot`, `third_party/lerobot_conversion`을 함께 사용한다.
 
 **현재 검증 범위**는 모의 녹화, 변환, SDK 오프라인 운동학, 합성 데이터 학습·재개, 명령을 보내지 않는 정책 재생, 평가 집계, 그리고 실장비 실행기(`executor/robot_run.py`)의 **mock** 실행이다. 실행기는 로봇에서 아직 돌리지 않았다. 녹화, 기존 비동기 클라이언트, 실행기의 `--real` 단계는 실제 장비를 움직일 수 있다. 아래 검증 명령은 장비에 연결하지 않는다.
 
@@ -23,9 +23,9 @@ python -c "import lerobot_robot_rby1 as rb; print(rb.__file__)"
 
 ## 2. 파일럿과 시연 수집
 
-1. [수집 안내 §7](../docs/05_data_collection.md)에서 모의 녹화를 먼저 확인한다. 실제 장비에서는 [robot.yaml](configs/robot.yaml)에 연결할 카메라 3대의 시리얼을 설정한다. 주소, Model M 1.2, 장치 목록을 검증한다. 실장비 녹화에는 `--stage.mock=false`와 `--stage.confirm_real=true`가 모두 필요하다.
-2. 전체 시연은 정렬 시작에서 `a`를 누른다. 실장비 정렬 전용 시연은 `a`를 누른 뒤 녹화를 시작한다. 완전 체결은 `1`, 실패는 `0`이다. 단순 종료 `e`는 성공을 뜻하지 않는다. `q`로 중단한 시연은 제외한다.
-3. [검수·변환 §6, 파일럿 §8](../docs/05_data_collection.md)을 따른다. 녹화할 때마다 날짜·시간이 붙은 세션 폴더가 생기므로 먼저 `rby1_resfit.data.merge_sessions`로 합친다(LeRobot 공식 `merge_datasets`). 원본 v3와 별도 JSON·NPZ를 유지한다. 검수 통과한 실제 성공 시연만 새 v2.1 데이터에 다시 번호를 붙여 넣는다. `meta/resfit_selection.json`이 원본 ID와 변환 결과를 연결한다.
+1. [수집 안내 §7](../docs/05_data_collection.md)에 따라 `./rby1-record --mock --dataset.repo_id=local/resfit_mock --dataset.num_episodes=1`로 확인한다. 실장비의 카메라 시리얼은 `configs/robot.local.yaml`에서 관리한다. `--real`은 기존 `--stage.mock=false --stage.confirm_real=true`와 같다. 이때는 실제 로봇이 움직인다.
+2. `Recording episode`가 나오면 전체 시연을 시작한다. 포트 앞 정밀 정렬 시작은 `a`, 완전 체결은 `1`, 실패는 `0`이다. 실장비 정렬 전용 시연은 `a`부터 프레임을 저장한다. `→`는 판정 없이 구간을 끝내고 `←`는 저장 전 시연을 버린다. `q`로 세션을 종료한다. [녹화 키](../docs/recording_keys.md)를 참조한다.
+3. [검수·변환 §6, 파일럿 §8](../docs/05_data_collection.md)을 따른다. 한 세션은 바로 검수할 수 있다. 같은 조건으로 수집한 여러 세션은 `rby1_resfit.data.merge_sessions`로 합친다. 원본 v3와 별도 JSON·NPZ를 보관한다. 실제 성공 시연 중 검수 통과분만 새 v2.1에 저장하고 `meta/resfit_selection.json`에 출처를 남긴다.
 4. [π0.5 학습·서빙](../docs/06_pi05_finetune_eval.md)에 따라 파일럿과 본 학습을 분리한다. 전체 작업 시연의 앞부분도 π0.5 학습에 사용한다. 이후 RL에는 원본 v3의 정렬 이후 구간만 사용한다.
 
 ## 3. 오프라인 RL 버퍼 만들기

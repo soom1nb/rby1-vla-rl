@@ -22,7 +22,14 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
 For production replace both instances of `pilot` in paths with `insertion`.
 The source folder can be named freely. Sidecars default to
 `<source>_resfit_meta`. Both commands accept `--meta-dir` for custom locations.
-Output must end in `/<recording repo_id>_v21`. Retain the original v3 dataset
+The destination selects the OpenPI split and must end in
+`/local/rby1_connector_pilot_v21` or `/local/rby1_connector_insertion_v21`.
+Custom recording IDs are allowed. A canonical pilot or production ID cannot switch splits.
+For several IDs from the same experimental setup, use `merge_sessions --repo-id` first.
+After QA the converter maps approved prompts to task index 0 and retains each original
+recording ID, session, episode number and prompt in `resfit_selection.json`.
+The manifest's `source_repo_id` denotes the canonical split used by OpenPI.
+Retain the original v3 dataset
 and sidecars for RL. The v2.1 dataset contains approved, complete demonstrations
 with contiguous IDs and recalculated numeric statistics. Camera statistics are
 aggregated from the approved recordings' per-episode RGB statistics. Video

@@ -152,6 +152,8 @@ class RealSenseCamera(Camera):
         self.latest_color_frame: NDArray[Any] | None = None
         self.latest_depth_frame: NDArray[Any] | None = None
         self.latest_timestamp: float | None = None
+        # The producer can advance latest_timestamp before the other cameras finish reading.
+        self.last_color_read: tuple[NDArray[Any], float | None] | None = None
         self.new_frame_event: Event = Event()
 
         self.rotation: int | None = get_cv2_rotation(config.rotation)
@@ -745,6 +747,7 @@ class RealSenseCamera(Camera):
             self.latest_color_frame = None
             self.latest_depth_frame = None
             self.latest_timestamp = None
+            self.last_color_read = None
             self.new_frame_event.clear()
 
     def _cleanup_resources(self) -> None:
@@ -781,6 +784,8 @@ class RealSenseCamera(Camera):
 
         with self.frame_lock:
             frame = self.latest_depth_frame if read_depth else self.latest_color_frame
+            if not read_depth and frame is not None:
+                self.last_color_read = (frame, self.latest_timestamp)
             self.new_frame_event.clear()
 
         if frame is None:

@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 from rby1_resfit.data.qa_episodes import (
     CAMERAS,
     JOINTS,
+    recording_repo,
     review_episodes,
     task_prompts,
     select_episodes,
@@ -305,6 +306,48 @@ class TestFilter(unittest.TestCase):
         self.assertEqual(set(report), {0, 1, 2, 3})
         self.assertTrue(all("reason" in report[i] for i in (0, 2, 3)))
 
+    def test_explicit_legacy_order_overrides_final_prompt(self):
+        set_task_order(self.raw, 1, "legacy")
+        result = review_episodes(self.raw)
+        self.assertIn("conflicts with final prompt", result.excluded[1])
+        self.assertEqual([m["episode_index"] for m in result.approved], [3])
+
+    def test_recording_ids_require_an_unambiguous_split(self):
+        custom = {"team/vlarl", "team/vlarl_3"}
+        self.assertEqual(recording_repo(custom, PILOT), PILOT)
+        self.assertEqual(recording_repo({"team/other"}), "team/other")
+        for ids, target in ((custom, None), (custom, "team/train"), ({PILOT, PRODUCTION}, PILOT),
+                            ({PILOT}, PRODUCTION), ({PRODUCTION}, PILOT), ({""}, PILOT)):
+            with self.subTest(ids=ids, target=target), self.assertRaises(ValueError):
+                recording_repo(ids, target)
+
+    def test_mixed_prompts_preserve_source_and_reindex_the_single_output_task(self):
+        info_path = self.raw / "meta/info.json"
+        info_path.write_text(json.dumps(dict(json.loads(info_path.read_text()), total_tasks=2)))
+        tasks = pa.table({"task": [TASK, OLD_TASK], "task_index": [0, 1]})
+        pq.write_table(tasks, self.raw / "meta/tasks.parquet")
+        for part in ("meta/episodes", "data"):
+            path = self.raw / part / "chunk-000/file-000.parquet"
+            rows = pq.read_table(path).to_pylist()
+            for row in rows:
+                if row["episode_index"] == 3:
+                    row.update({"tasks": [OLD_TASK]} if part == "meta/episodes" else {"task_index": 1})
+            pq.write_table(pa.Table.from_pylist(rows), path)
+        path = self.sidecar / "episodes/episode_000003.json"
+        meta = dict(json.loads(path.read_text()), task=OLD_TASK, task_order="final",
+                    source_episode_index=0, source_dataset_root="/recordings/previous", source_repo_id="team/vlarl")
+        path.write_text(json.dumps(meta))
+        before = _hashes(self.raw) | _hashes(self.sidecar)
+        result = convert_dataset(self.raw, self.out)
+        self.assertEqual(result["accepted_ids"], [1, 3])
+        old = result["mapping"][1]
+        self.assertEqual((old["recording_session"], old["recording_repo_id"], old["recording_episode"]),
+                         ("previous", "team/vlarl", 0))
+        frames = pq.read_table(self.out / "data/chunk-000/episode_000001.parquet")
+        self.assertEqual(frames["task_index"].to_pylist(), [0] * 5)
+        self.assertEqual(json.loads((self.out / "meta/info.json").read_text())["total_tasks"], 1)
+        self.assertEqual(before, _hashes(self.raw) | _hashes(self.sidecar))
+
     def test_unknown_prompt_is_excluded(self):
         raw = self.home / "unknown"
         make_source(raw, task="insert the connector")
@@ -317,7 +360,11 @@ class TestFilter(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("connector_dataset", path)
         guard = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(guard)
-        convert_dataset(self.raw, self.out)
+        for path in (self.sidecar / "episodes").glob("*.json"):
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), repo_id="team/vlarl_3")))
+        report = convert_dataset(self.raw, self.out)
+        self.assertEqual(report["recording_repo_ids"], ["team/vlarl_3"])
+        self.assertEqual(report["source_repo_id"], PILOT)
         with patch.dict("os.environ", HF_LEROBOT_HOME=str(self.home)):
             self.assertEqual(guard.verify_dataset(PILOT + "_v21"), 10)
             with self.assertRaises(FileNotFoundError):

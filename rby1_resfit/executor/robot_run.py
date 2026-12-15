@@ -27,6 +27,7 @@ before the reset and a start outside the tolerance is refused before the first c
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -35,6 +36,7 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -282,7 +284,9 @@ def _disarm(ctx: Context) -> str | None:
 
 def reset(ctx: Context) -> str:
     """t: retreat along port -z, ready pose, leader sync and teleop. Returns start, stop or quit."""
-    ctx.operator.begin()  # a stop from the last attempt must not block this reset
+    ctx.operator.begin()
+    if ctx.operator.quit or ctx.operator.stopped:
+        return "quit" if ctx.operator.quit else "stop"
     s = ctx.safety
     result = "stop"
     try:
@@ -309,6 +313,7 @@ def reset(ctx: Context) -> str:
 
 def wait_start(ctx: Context) -> bool:
     """Wait until r. t runs the reset. False on q."""
+    ctx.operator.wait_for_request()
     ctx.phase("idle", "[run] t=리셋  r=시작  q=종료  h=도움말")
     while True:
         if ctx.operator.quit:
@@ -319,6 +324,7 @@ def wait_start(ctx: Context) -> bool:
                 return True
             if result == "quit":
                 return False
+            ctx.operator.wait_for_request()
             ctx.phase("idle", "[run] t=리셋  r=시작  q=종료")
             continue
         if ctx.operator.take("start"):
@@ -374,6 +380,9 @@ def attempt(ctx: Context, spec: Spec):
     command is F8 inside collect (saved, reward 0).
     """
     ctx.operator.begin()
+    if ctx.operator.stopped or ctx.operator.quit:
+        ctx.say("[run] 시작 요청 취소. 시도 명령을 보내지 않았다")
+        return {"result": "not_started", "reason": "operator cancelled start"}, None
     ctx.count += 1
     started = ctx.clock()
     record = {"stage": ctx.stage, "name": spec.name, "mode": spec.mode, "label": spec.label,
@@ -518,6 +527,11 @@ def series(ctx: Context, make_spec, attempts: int | None, after=None, before=Non
             break
         ctx.ready_at = ctx.clock()
         spec = make_spec()
+        if ctx.operator.quit:
+            break
+        if ctx.operator.stopped:
+            ctx.say("[run] 대기 중 정지. 새 시작 입력이 필요하다")
+            continue
         if spec is None:
             break
         record, ep = attempt(ctx, spec)
@@ -588,7 +602,7 @@ def run_dry(ctx: Context) -> dict:
             if ctx.operator.stopped:
                 stop_checked = True
                 ctx.say("[dry] s 입력 확인")
-                ctx.operator.begin()  # before re-arming: an s during the re-arm reaches the new watchdog
+                ctx.operator.acknowledge_dry_stop()  # never used in a sending stage
                 if armed:
                     try:
                         stops.append(_watchdog_stop(ctx))
@@ -673,8 +687,10 @@ def stage_train(ctx: Context, episodes: int | None) -> dict:
         start = ctx.clock()
         if ctx.service is not None:  # mock: in-process learner
             ctx.service.poll()
-        found = ctx.exchange.receive(online, anchor, abort=lambda: ctx.operator.quit, max_lag=1, say=ctx.say)
-        if found is None:
+        found = ctx.exchange.receive(
+            online, anchor, abort=lambda: ctx.operator.quit or ctx.operator.stopped, max_lag=1, say=ctx.say
+        )
+        if found is None or ctx.operator.stopped or ctx.operator.quit:
             return None
         data, path = found
         check_actor(ctx, path)
@@ -1154,8 +1170,30 @@ def _evidence(ctx_run: Path, records: Path, rows: list[dict]) -> dict:
     return {"records": str(records.resolve()), "files": files}
 
 
+@contextmanager
+def exclusive_session(path: Path):
+    """Keep a stable lock file across starts, including exceptional exits."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"[run] 이미 실행 중인 세션이 있다: {path}") from None
+        yield
+
+
 def main(argv=None) -> None:
     args = parser().parse_args(argv)
+    with ExitStack() as locks:
+        if args.stage != "mock-setup":
+            run = args.run.resolve()
+            locks.enter_context(exclusive_session(run.with_name(f".{run.name}.session.lock")))
+            if args.stage == "mock" or not args.mock:
+                locks.enter_context(exclusive_session(STAGE_LOG.with_suffix(".jsonl.lock")))
+        _execute(args)
+
+
+def _execute(args) -> None:
     stage = args.stage
     if stage == "mock-setup":
         print(json.dumps(mock_setup(args.output), indent=2))

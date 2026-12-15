@@ -70,10 +70,15 @@ class OperatorTests(unittest.TestCase):
         op.on_key("9")
         self.assertEqual(op.take_verdict(), "success")
         op.on_key("r")
-        op.on_key("t")
-        self.assertTrue(op.take("start") and op.take("reset"))
-        self.assertFalse(op.take("start"))
         op.begin()
+        self.assertTrue(op.stopped)
+        self.assertFalse(op.take("start"))
+        op.wait_for_request()
+        op.on_key("r")
+        op.on_key("s")
+        self.assertFalse(op.take("start"))
+        op.on_key("t")
+        self.assertTrue(op.take("reset"))
         self.assertFalse(op.stopped)
         op.on_key("q")
         self.assertTrue(op.quit)
@@ -205,6 +210,17 @@ class EnvTests(unittest.TestCase):
         args = dict(mock=True, allow_real=False, commands=commands, grip_close=self.safety.rule.close)
         args.update(kwargs)
         return Rby1Env(self.robot, self.operator, clock=lambda: self.now[0], sleep=sleep, **args, **QUIET)
+
+    def test_state_timestamp_must_advance_even_when_count_increases(self):
+        for jump in (0, -1, float("nan"), float("inf")):
+            env = self.make(commands=False)
+            env.observe()
+            sample, count = self.robot.resfit_latest()
+            sample.state_time += jump
+            with patch.object(self.robot, "resfit_latest", return_value=(sample, count + 1)):
+                with self.assertRaisesRegex(SystemFault, "SDK state timestamp"):
+                    env.observe()
+            self.assertEqual(self.sent, [])
 
     def test_read_only_session(self):
         env = self.make(commands=False)

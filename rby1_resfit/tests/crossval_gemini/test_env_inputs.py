@@ -30,19 +30,27 @@ class GripThreshold(unittest.TestCase):
 
 class CameraTime(unittest.TestCase):
     def env(self, stamps):
-        cameras = {name: SimpleNamespace(latest_timestamp=t) for name, t in zip(CAMERAS, stamps, strict=False)}
+        self.raw = {name: object() for name in CAMERAS}
+        cameras = {name: SimpleNamespace(last_color_read=(self.raw[name], t), latest_timestamp=time.perf_counter())
+                   for name, t in zip(CAMERAS, stamps, strict=False)}
         return bare(robot=SimpleNamespace(cameras=cameras), clock=lambda: 100.0)
 
     def test_oldest_frame_in_executor_clock(self):
         now = time.perf_counter()
-        got = self.env([now - 0.01, now - 0.05, now - 0.02])._camera_time()
+        got = self.env([now - 0.01, now - 0.05, now - 0.02])._camera_time(self.raw)
         self.assertAlmostEqual(got, 100.0 - 0.05, delta=0.02)
 
     def test_missing_stamp_refuses(self):
         now = time.perf_counter()
         for stamps in ([now, now, None], [now, now], [now, now, float("nan")]):
             with self.subTest(stamps=stamps), self.assertRaises(SystemFault):
-                self.env(stamps)._camera_time()
+                self.env(stamps)._camera_time(self.raw)
+
+    def test_mismatched_frame_refuses(self):
+        env = self.env([time.perf_counter()] * 3)
+        self.raw["front"] = object()
+        with self.assertRaises(SystemFault):
+            env._camera_time(self.raw)
 
 
 class _Dog:
@@ -62,7 +70,8 @@ class _Robot:
 
 class SendRace(unittest.TestCase):
     def send(self, dog):
-        env = bare(commands=True, is_mock=True, allow_real=False, watchdog=dog, robot=_Robot(), _moving=False)
+        env = bare(commands=True, is_mock=True, allow_real=False, watchdog=dog, robot=_Robot(), _moving=False,
+                   operator=SimpleNamespace(stopped=False, quit=False))
         env._send(np.zeros(16))
 
     def test_send_failed_by_a_watchdog_stop_is_f8(self):

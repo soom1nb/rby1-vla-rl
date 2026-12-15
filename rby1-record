@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Use the plugins from this checkout, even if the UPC has another editable install.
+set -eo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/env.sh"
+exec python -m rby1_resfit.data.record_with_stages "$@"

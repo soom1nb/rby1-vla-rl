@@ -212,11 +212,9 @@ def item1(work: Work, c: Checks) -> None:
         env["PYTHONPATH"] = env.get("PYTHONPATH", "") + os.pathsep + str(shim)
         c.notes.append(f"개발PC는 LeRobot을 PYTHONPATH로 불러 패키지 메타데이터가 없다. 녹화 래퍼가 기록하는 "
                        f"lerobot 버전용으로 임시 dist-info({shim.name}/)를 둔다. UPC 설치본에는 필요 없다")
-    argv = [PY, "-m", "rby1_resfit.data.record_with_stages", "--stage.mode=align_only", "--stage.mock=true",
-            "--robot.type=rby1", "--teleop.type=rby1_leader_arm", "--dataset.repo_id=local/resfit_mock_e2e",
-            f"--dataset.root={raw}", "--dataset.push_to_hub=false", f"--dataset.single_task={task}",
-            "--dataset.fps=30", "--dataset.num_episodes=1", "--dataset.episode_time_s=8",
-            "--dataset.reset_time_s=1", "--play_sounds=false"]
+    argv = [PY, "-m", "rby1_resfit.data.record_with_stages", "--stage.mode=align_only", "--mock",
+            "--dataset.repo_id=local/resfit_mock_e2e", f"--dataset.root={raw}",
+            "--dataset.num_episodes=1", "--dataset.episode_time_s=8", "--dataset.reset_time_s=1"]
     for session in (1, 2):
         code, out = pty_run(argv, env, marker=r"Recording episode \d+", key=b"1", delay=7.0, timeout=180)
         c.need(f"mock 녹화 세션 {session}(record_with_stages, 같은 인자, 키 1로 성공 표시) 종료 코드 0", code == 0,
@@ -779,7 +777,7 @@ def main(argv=None) -> None:
     items = list(ITEMS) if args.item == "all" else [int(args.item)]
     if any(i not in ITEMS for i in items):
         p.error("item must be 1..10 or all")
-    root = args.work or Path(tempfile.mkdtemp(prefix="rby1_e2e_"))
+    root = args.work.expanduser().resolve() if args.work else Path(tempfile.mkdtemp(prefix="rby1_e2e_"))
     root.mkdir(parents=True, exist_ok=True)
     print(f"[e2e] work {root}", flush=True)
     work = Work(root)

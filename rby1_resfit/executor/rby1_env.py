@@ -61,6 +61,7 @@ class Rby1Env:
         self.period = 1.0 / fps
         self.clock, self.sleep, self.say, self.phase = clock, sleep, say, phase
         self._count = -1
+        self._state_time = -math.inf
         self._tick: float | None = None
         self._grip: np.ndarray | None = None
         self._moving = False
@@ -86,20 +87,19 @@ class Rby1Env:
         start = self.clock()
         raw = self.robot.get_observation()
         sample, count = self.robot.resfit_latest()
-        tries = 0
-        while sample is None or count == self._count:  # back-to-back reads: wait up to one period
-            if tries == 10:
-                raise SystemFault("no fresh robot state with this observation")
-            tries += 1
-            self.beat()
-            self.sleep(self.period / 10)
-            start = self.clock()
-            raw = self.robot.get_observation()
-            sample, count = self.robot.resfit_latest()
-        self._count = count
+        # The plugin increments count even when the SDK repeats the previous state.
+        # Never join that old state to a newly acquired camera frame.
+        if (
+            sample is None
+            or count <= self._count
+            or not math.isfinite(sample.state_time)
+            or sample.state_time <= self._state_time
+        ):
+            raise SystemFault("missing, repeated or reversed SDK state timestamp")
+        self._count, self._state_time = count, sample.state_time
         arrays = sample.arrays
         state = np.array([raw[k] for k in JOINTS], dtype=np.float32)
-        oldest = start - CAMERA_AGE if self.is_mock else min(start, self._camera_time())
+        oldest = start - CAMERA_AGE if self.is_mock else min(start, self._camera_time(raw))
         self.beat()
         return Observation(
             state,
@@ -111,11 +111,18 @@ class Rby1Env:
             oldest,
         )
 
-    def _camera_time(self) -> float:
-        """Monotonic capture time of the oldest camera frame (G-03). The cameras stamp perf_counter."""
-        stamps = [getattr(cam, "latest_timestamp", None) for cam in self.robot.cameras.values()]
-        if len(stamps) != len(CAMERAS) or any(not isinstance(t, float) or not np.isfinite(t) for t in stamps):
-            raise SystemFault("camera frame capture time unavailable")
+    def _camera_time(self, raw) -> float:
+        """Use the timestamp paired under the camera lock with exactly this RGB frame."""
+        now = time.perf_counter()
+        stamps = []
+        for name in CAMERAS:
+            pair = getattr(self.robot.cameras.get(name), "last_color_read", None)
+            if pair is None or pair[0] is not raw.get(name):
+                raise SystemFault(f"{name}: camera frame timestamp mismatch")
+            stamp = pair[1]
+            if not isinstance(stamp, float) or not math.isfinite(stamp) or stamp > now:
+                raise SystemFault(f"{name}: invalid camera timestamp")
+            stamps.append(stamp)
         return self.clock() - (time.perf_counter() - min(stamps))
 
     def step(self, command):
@@ -178,6 +185,8 @@ class Rby1Env:
             self.watchdog.require()
         elif not self.is_mock:
             raise Rejected("Real commands need an armed watchdog")
+        if self.operator.stopped or self.operator.quit:
+            raise Rejected("operator stop")
         self._moving = True
         try:
             self.robot.send_action(dict(zip(JOINTS, command.tolist(), strict=True)))
@@ -280,15 +289,18 @@ class Rby1Env:
             raise
 
     def _teleop(self, teleop, model, limits, timeout, step):
+        if self.operator.quit or self.operator.stopped:
+            return "quit" if self.operator.quit else "stop"
         teleop.request_reset()
         while not teleop.is_reset_complete():
-            if self.operator.quit:
-                return "quit"
+            if self.operator.quit or self.operator.stopped:
+                return "quit" if self.operator.quit else "stop"
             self.beat()
             self.sleep(0.05)
         self.robot.restart_ramp()
         engaged = {"right_gripper_0": False, "left_gripper_0": False}
         started = self.clock()
+        self.operator.wait_for_request(teleop=True)
         self.say("[run] 텔레옵 중. 시작 조건을 만든 뒤 r")
         self.phase("teleop")
         previous = None

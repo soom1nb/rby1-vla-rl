@@ -34,11 +34,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from rby1_resfit.data.qa_episodes import CAMERAS, read_frames, review_episodes
+from rby1_resfit.data.qa_episodes import CAMERAS, read_frames, recording_repo, review_episodes
 
 DATA = "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet"
 VIDEO = "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
-REPOS = ("local/rby1_connector_pilot", "local/rby1_connector_insertion")
 STATS = ("min", "max", "mean", "std", "count")
 
 
@@ -152,7 +151,7 @@ def _write_subset(source: Path, out: Path, review, repo_id: str) -> dict:
     meta = out / "meta"
     meta.mkdir()
     task = review.approved[0]["task"]
-    if info["total_tasks"] != 1 or any(m["task"] != task for m in review.approved):
+    if any(m["task"] != task for m in review.approved):
         raise ValueError("expected one connector task")
     _lines(meta / "tasks.jsonl", [{"task_index": 0, "task": task}])
     _video_ranges(review.records)
@@ -165,6 +164,8 @@ def _write_subset(source: Path, out: Path, review, repo_id: str) -> dict:
         n = rec["length"]
         table = read_frames(source, rec)
         for col, values in (
+            # read_frames has checked each original task_index against its v3 prompt.
+            ("task_index", np.zeros(n, dtype=np.int64)),
             ("episode_index", np.full(n, new)),
             ("index", np.arange(n) + frame_offset),
         ):
@@ -196,6 +197,13 @@ def _write_subset(source: Path, out: Path, review, repo_id: str) -> dict:
         mapping.append(
             {
                 "source_episode": old,
+                "recording_repo_id": sidecar.get("source_repo_id", sidecar["repo_id"]),
+                "recording_session": Path(
+                    sidecar.get("source_dataset_root") or sidecar.get("dataset_root") or source
+                ).name,
+                "recording_episode": sidecar.get("source_episode_index", old),
+                "recorded_task": sidecar["recorded_task"],
+                "task_order": sidecar.get("task_order"),
                 "episode_index": new,
                 "length": n,
                 "parquet_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -218,7 +226,11 @@ def _write_subset(source: Path, out: Path, review, repo_id: str) -> dict:
     _lines(meta / "episodes_stats.jsonl", stats)
     _json(meta / "stats.json", _aggregate([r["stats"] for r in stats]))
     manifest = dict(
-        review.summary(), source=str(source), source_repo_id=repo_id, mapping=mapping
+        review.summary(),
+        source=str(source),
+        source_repo_id=repo_id,  # canonical v3 split expected by the OpenPI loader
+        recording_repo_ids=sorted({m["recording_repo_id"] for m in mapping}),
+        mapping=mapping,
     )
     _json(meta / "resfit_selection.json", manifest)
     info = dict(
@@ -226,6 +238,7 @@ def _write_subset(source: Path, out: Path, review, repo_id: str) -> dict:
         codebase_version="v2.1",
         data_path=DATA,
         video_path=VIDEO,
+        total_tasks=1,
         total_episodes=count,
         total_frames=frame_offset,
         total_chunks=math.ceil(count / chunks),
@@ -274,11 +287,10 @@ def convert_dataset(
     review = review_episodes(source, meta_dir=meta_dir)
     if not review.approved:
         raise ValueError(f"No eligible demonstrations: {review.excluded}")
-    repo = review.approved[0].get("repo_id")
-    if repo not in REPOS or any(m.get("repo_id") != repo for m in review.approved):
-        raise ValueError("expected a single connector recording repo_id")
-    if dest.name != repo.split("/")[1] + "_v21" or dest.parent.name != "local":
-        raise ValueError(f"destination must end in /{repo}_v21")
+    recorded = recording_repo({m.get("repo_id") for m in review.approved})
+    if dest.parent.name != "local" or not dest.name.endswith("_v21"):
+        raise ValueError("destination must end in /local/rby1_connector_{pilot,insertion}_v21")
+    repo = recording_repo({recorded}, "local/" + dest.name.removesuffix("_v21"))
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".converting-") as tmp:
         tmp = Path(tmp)

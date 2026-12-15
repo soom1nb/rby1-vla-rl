@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,22 @@ JOINTS = [f"{arm}_arm_{i}" for arm in ("right", "left") for i in range(7)] + [
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "configs/robot.yaml"
+CONNECTOR_REPOS = ("local/rby1_connector_pilot", "local/rby1_connector_insertion")
+
+
+def recording_repo(ids: set[str], target: str | None = None) -> str:
+    """Keep a single recording ID, or explicitly assign custom sessions to a training split."""
+    if not ids or any(not isinstance(i, str) or not re.fullmatch(r"[\w-]+/[\w-]+", i) for i in ids):
+        raise ValueError("missing or invalid recording repo_id (expected owner/name)")
+    if target is None:
+        if len(ids) != 1:
+            raise ValueError("different recording IDs: select --repo-id for sessions from the same split")
+        return next(iter(ids))
+    if target not in CONNECTOR_REPOS:
+        raise ValueError(f"expected one of {CONNECTOR_REPOS}")
+    if ids.intersection(CONNECTOR_REPOS) - {target}:
+        raise ValueError("cannot combine or reassign pilot and production recordings")
+    return target
 
 
 def task_prompts(config: Path = CONFIG) -> tuple[str, frozenset[str]]:
@@ -181,11 +198,17 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 or meta["torque_file"] != torque_file
             ):
                 raise ValueError("v3/sidecar mismatch")
-            if meta.get("task") != final and meta.get("task") not in legacy:
+            recorded = meta.get("original_task", meta["task"])  # unify_task retains the original prompt
+            order = meta.get("task_order")
+            if order == "legacy":
+                if recorded == final:
+                    raise ValueError("old task order conflicts with final prompt (ADR-044)")
+                raise ValueError("recorded in the old task order (ADR-044)")
+            if order not in (None, "final"):
+                raise ValueError("invalid task_order")
+            if any(t != final and t not in legacy for t in (meta["task"], recorded)):
                 raise ValueError("task prompt is neither task_prompt nor a listed legacy prompt")
-            if meta["task"] != final and meta.get("task_order") != "final":
-                if meta.get("task_order") == "legacy":
-                    raise ValueError("recorded in the old task order (ADR-044)")
+            if (recorded != final or meta["task"] != final) and order != "final":
                 raise ValueError("legacy prompt: set task_order with edit_stage_meta --task-order final|legacy")
             frames = read_frames(root, rec)
             with np.load(folder / torque_file, allow_pickle=False) as z:
@@ -195,7 +218,6 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 state = np.asarray(frames["observation.state"].to_pylist())
                 if not np.allclose(z["position"][:, arms], state[:, :14], rtol=0, atol=1e-6):
                     raise ValueError("recorded arm positions do not match sidecar")
-            recorded = meta.get("original_task", meta["task"])  # unify_task keeps the recorded prompt there
             review.approved.append(dict(meta, task=final, recorded_task=recorded))
             entry.update(status="accepted", prompt="final" if recorded == final else "unified to task_prompt")
         except (OSError, ValueError, KeyError, TypeError, BadZipFile, EOFError) as exc:

@@ -37,6 +37,26 @@ class StartupTests(unittest.TestCase):
             "--dataset.single_task=" + self.cfg["task_prompt"],
         ]
 
+    def test_short_form_inherits_the_same_config_and_rejects_conflicts(self):
+        for i, camera in enumerate(self.cfg["cameras"].values()):
+            camera["serial"] = str(123456 + i)
+        argv = ["--real", "--dataset.repo_id=team/vlarl", "--dataset.num_episodes", "3"]
+        stage, args = stages.split_args(argv)
+        self.assertFalse(stages.validate_options(stage, args, self.cfg))
+        self.assertEqual(stage["mode"], "full")
+        for key, value in {
+            "robot.type": "rby1", "robot.address": self.cfg["robot"]["address"],
+            "teleop.type": "rby1_leader_arm", "dataset.single_task": self.cfg["task_prompt"],
+            "dataset.fps": "30", "dataset.num_episodes": "3", "dataset.push_to_hub": "false",
+        }.items():
+            self.assertEqual(stages.arg_value(args, "--" + key), value)
+        for flag in ("--mock", "--stage.mock=false", "--stage.confirm_real=true",
+                     "--dataset.single_task=wrong", "--dataset.push_to_hub=true", "--robot.address=wrong"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit):
+                stages.validate_options(*stages.split_args(argv + [flag]), self.cfg)
+        with self.assertRaises(SystemExit):
+            stages.validate_options(*stages.split_args(argv[1:]), self.cfg)
+
     def test_fail_closed_before_importing_hardware(self):
         for replacement in (
             [],
@@ -70,7 +90,21 @@ class StartupTests(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(SystemExit):
                 stages.main(self.valid[:i] + [override] + self.valid[i + 1 :])
 
-    def test_stale_local_prompt_is_refused(self):
+    def test_known_old_yaml_can_provide_cameras_without_rewriting_it(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            path = Path(tmp) / "robot.local.yaml"
+            old = dict(self.cfg, task_prompt=self.cfg["legacy_task_prompts"][0])
+            old["cameras"]["front"]["serial"] = "123456"
+            path.write_text(yaml.safe_dump(old))
+            cfg = stages.load_config({"config": str(path)}, [])
+            self.assertEqual(cfg["task_prompt"], self.cfg["task_prompt"])
+            self.assertEqual(cfg["cameras"]["front"]["serial"], "123456")
+            self.assertEqual(yaml.safe_load(path.read_text()), old)
+            path.write_text(yaml.safe_dump(dict(old, task_prompt="other task")))
+            with self.assertRaises(SystemExit):
+                stages.load_config({"config": str(path)}, [])
+
+    def test_explicit_stale_local_prompt_is_refused(self):
         with TemporaryDirectory() as tmp:
             old = dict(self.cfg, task_prompt="pick up the connector, hand it over to the other hand, and insert it into the port")
             path = Path(tmp) / "robot.local.yaml"
@@ -171,7 +205,7 @@ class StartupTests(unittest.TestCase):
             patch("sys.stdin", io.StringIO()),
             redirect_stdout(io.StringIO()),
         ):
-            argv = self.valid + [f"--dataset.root={tmp}/resfit_mock"]
+            argv = ["--mock", "--dataset.repo_id=local/resfit_mock", f"--dataset.root={tmp}/resfit_mock"]
             stages.main(argv)
             time.sleep(1.1)
             stages.main(argv)
@@ -330,6 +364,22 @@ class OutcomeTests(unittest.TestCase):
         ep = r.begin_save(0)
         self.assertFalse(ep.success)
         self.assertEqual(ep.align_frame, 0)
+
+    def test_save_does_not_queue_arrows_for_next_loop(self):
+        r = self.record
+        r.start_loop(recording=True, duration=20)
+        r.on_add_frame()
+        r.end_loop()
+        r.begin_save(0)
+        for key in ("right", "left", "n", "r", "a", "1", "0"):
+            r.on_key(key)
+        self.assertFalse(r.events.get("exit_early"))
+        self.assertFalse(r.events.get("rerecord_episode"))
+        r.start_loop(recording=True, duration=20)
+        self.assertFalse(r.events["exit_early"])
+        r.end_loop()
+        r.on_key("q")
+        self.assertTrue(r.events["stop_recording"])
 
     def test_manual_review_and_aborted_lock(self):
         args = ["edit", "--meta-dir", str(self.path), "--episode", "0", "--success", "true"]

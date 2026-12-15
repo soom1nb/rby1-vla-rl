@@ -54,6 +54,42 @@ class RobotRunTests(unittest.TestCase):
         return run_main(stage, "--mock", "--run", self.root / run, "--calibration", f["port.npz"],
                         "--safety", f["safety.yaml"], "--init", f["init.pt"], *extra)
 
+    def test_stop_during_snapshot_wait_prevents_the_attempt(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            f = robot_run.mock_setup(self.root / "stop_wait_setup")
+        args = robot_run.parser().parse_args([
+            "train", "--mock", "--run", str(self.root / "stop_wait"), "--safety", f["safety.yaml"],
+            "--calibration", f["port.npz"], "--init", f["init.pt"], "--learner", f["learner"],
+            "--demos", f["demos"], "--rl-config", f["rl.yaml"], "--episodes", "1",
+        ])
+        args.say = lambda _: None
+        ctx = robot_run.build(args, "train")
+        prompts = iter(("r", "q"))
+        ctx.notify = lambda phase: ctx.operator.on_key(next(prompts)) if phase == "idle" else None
+        receive = ctx.exchange.receive
+
+        def stop(*args, **kwargs):
+            snapshot = receive(*args, **kwargs)
+            ctx.operator.on_key("s")
+            self.assertTrue(kwargs["abort"]())
+            return snapshot  # The reply raced with the stop.
+
+        with patch.object(ctx.exchange, "receive", side_effect=stop) as receival:
+            result = robot_run.stage_train(ctx, 1)
+        receival.assert_called_once()
+        self.assertTrue(ctx.operator.stopped)
+        self.assertEqual((result["attempts"], ctx.env.sent), (0, 0))
+
+    def test_session_locks_are_exclusive_and_released(self):
+        run = self.root / "exclusive"
+        with patch.object(robot_run, "_execute") as execute:
+            for path in (run.with_name(".exclusive.session.lock"), self.log.with_suffix(".jsonl.lock")):
+                with robot_run.exclusive_session(path), self.assertRaisesRegex(SystemExit, "이미 실행 중"):
+                    robot_run.main(["mock", "--run", str(run)])
+            execute.assert_not_called()
+            robot_run.main(["mock", "--run", str(run)])
+            execute.assert_called_once()
+
     def test_real_stages_refused_before_any_connection(self):
         f = self.files
         approved = write_safety(self.root, approved_by="tester")

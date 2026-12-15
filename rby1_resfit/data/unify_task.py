@@ -1,8 +1,8 @@
-"""Copy a v3 recording with one task prompt so the converter accepts it (ADR-047).
+"""Optional v3 copy with one task prompt for older consumers (ADR-047).
 
 python -m rby1_resfit.data.unify_task --source DIR [--meta-dir DIR] --output NEW
 
-The converter needs total_tasks == 1 (third_party/lerobot_conversion/convert_v3_to_v2.py:155).
+The current v2.1 converter directly accepts QA-approved mixed-prompt recordings.
 Nothing under --source or --meta-dir changes. NEW holds hard links (copies across file systems)
 and NEW_resfit_meta holds copies, except for the prompt fields: meta/tasks.parquet, info.json total_tasks, the
 episodes' tasks, every frame's task_index, and the sidecar task of each episode recorded with a

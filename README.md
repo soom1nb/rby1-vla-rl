@@ -1,1 +1,25 @@
 # Rainbow_Robotics_Dev
+
+## RB-Y1 왼손 삽입 시연 녹화
+
+LeRobot 환경에서 이 저장소 최상위 폴더로 이동한다. `./rby1-record`는 `env.sh`를 자동으로 읽고 저장소의 LeRobot 녹화 루프를 실행한다. 기존 `lerobot-record` 명령도 그대로 사용할 수 있지만, 프로젝트의 정렬·판정·토크 기록은 `./rby1-record`로 수집한다.
+
+**장비 없이 확인하기**
+
+```bash
+./rby1-record --help
+./rby1-record --mock --dataset.repo_id=local/resfit_mock --dataset.num_episodes=1 --dataset.episode_time_s=10
+```
+
+**실장비 녹화**는 로봇과 그리퍼가 움직인다. UPC에 `rby1_resfit/configs/robot.local.yaml`이 없다면 `source ./env.sh` 후 `python -m rby1_resfit.tools.setup_cameras`로 카메라 3대를 설정한다. 기존 파일이 있다면 연결된 장치와 일치하는지 확인한다.
+
+```bash
+./rby1-record --real --dataset.repo_id=local/rby1_connector_pilot --dataset.num_episodes=4 --dataset.episode_time_s=120
+```
+
+- `Recording episode 0`부터 첫 시연을 시작한다. 왼손으로 집고 오른손으로 헤드를 잡아 왼손에 다시 건넨다. 오른손으로 보드를 지지하고 왼손으로 포트 앞 정밀 정렬을 시작할 때 `a`, 완전 체결 시 `1`, 실패 시 `0`을 누른다.
+- `←`는 저장 전 다시 찍기, `→`는 현재 구간 종료, `q`는 세션 종료다. `→`만으로 성공 처리되지 않는다. 인코딩 중에는 `q`만 받는다.
+- 같은 ID로 반복 실행하면 매번 날짜와 시간이 붙은 **새 폴더**가 생긴다. 시작 로그 `[stage] dataset=… meta=…`의 두 폴더를 함께 보관한다. `--dataset.root="$HOME/datasets/vlarl"`로 저장 위치를 고정해도 새 세션에 시간이 붙는다.
+- 이미 수집한 데이터는 [수집 안내 §6](docs/05_data_collection.md)에서 단일 세션 검수 또는 여러 ID 병합 방법을 확인한다.
+
+[수집용 키](docs/recording_keys.md) · [파일럿과 검수](docs/05_data_collection.md) · [학습 및 실행기](rby1_resfit/README.md)

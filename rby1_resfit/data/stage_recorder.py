@@ -86,6 +86,7 @@ class StageRecorder:
         self._lock = threading.RLock()
         self._cur = EpisodeState()
         self._resetting = False
+        self._in_loop = False
         self._deadline: float | None = None
         self.saved: list[int] = []
         self.missing_align: list[int] = []
@@ -116,7 +117,10 @@ class StageRecorder:
 
     def start_loop(self, *, recording: bool, duration: float) -> None:
         with self._lock:
+            self._in_loop = True
             self._resetting = not recording
+            if not self.events.get("stop_recording"):
+                self.events["exit_early"] = False
             self._deadline = time.monotonic() + duration if recording else None
             if recording and self.require_align_key:
                 self.say("[stage] 정렬 준비 중. 녹화를 시작할 때 a를 누른다. 그 전 프레임은 저장하지 않는다")
@@ -129,6 +133,7 @@ class StageRecorder:
                 and self._cur.outcome == "unreviewed"
             ):
                 self._cur.outcome = "timeout"
+            self._in_loop = False
             self._resetting = True
             self._deadline = None
 
@@ -145,6 +150,7 @@ class StageRecorder:
                 ep.outcome = "aborted"
             ep.index = episode_index
             self._cur = EpisodeState()
+            self.say(f"[stage] 에피소드 {episode_index} 저장 중. 다음 Recording episode 로그까지 대기")
             return ep
 
     def finish_save(self, ep: EpisodeState, buffer_size: int | None) -> None:
@@ -225,10 +231,16 @@ class StageRecorder:
         return self._resetting and ep.outcome in ("success", "failure", "timeout")
 
     def on_key(self, ch: str) -> None:
+        control = CONTROLS.get(ch.lower())
+        if control is None and ch not in ("a", "0", "1"):
+            return
+        # Check before waiting for the lock too. A slow NPZ write can outlast
+        # the gap between episodes and LeRobot shares events across loops.
+        if not self._in_loop and control != "esc":
+            return
         now = time.time()
         with self._lock:
-            control = CONTROLS.get(ch.lower())
-            if control is None and ch not in ("a", "0", "1"):
+            if not self._in_loop and control != "esc":
                 return
             if control == "esc":
                 ch = "q"  # the abort marker understood by QA and edit_stage_meta

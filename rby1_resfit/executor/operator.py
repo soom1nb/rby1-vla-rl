@@ -33,7 +33,9 @@ class Operator:
         self.on_stop: Callable[[], None] | None = None
         self._zero = False
         self._verdict = ""
-        self._stop = self._quit = self._start = self._reset = False
+        self._stop = self._quit = False
+        self._window = None  # only idle and teleop may request a new action
+        self._request = None
 
     @property
     def alive(self) -> bool:
@@ -44,9 +46,11 @@ class Operator:
         with self._lock:
             if ch == "s":
                 self._zero = False
+                self._request = None
                 self._stop, message = True, "[run] 정지(s)"
             elif ch == "q":
                 self._zero = False
+                self._request = None
                 self._quit, message = True, "[run] 세션 종료 요청(q)"
             elif self._zero:
                 self._zero = False
@@ -64,10 +68,9 @@ class Operator:
                 self._verdict, message = "success", "[run] 성공"
             elif ch == "x":
                 self._verdict, message = "x", "[run] 무효(x)"
-            elif ch == "r":
-                self._start = True
-            elif ch == "t":
-                self._reset = True
+            elif ch in ("r", "t"):
+                if self._window == "idle" or (ch == "r" and self._window == "teleop" and not self._stop):
+                    self._request = "start" if ch == "r" else "reset"
             elif ch == "h":
                 message = HELP
         if ch == "s" and self.on_stop is not None:
@@ -83,13 +86,27 @@ class Operator:
     def quit(self) -> bool:
         return self._quit or not self.alive
 
-    def take(self, flag: str) -> bool:
-        """Consume a one-shot request: 'start' (r) or 'reset' (t)."""
-        name = {"start": "_start", "reset": "_reset"}[flag]
+    def wait_for_request(self, *, teleop: bool = False) -> None:
+        """Discard stale requests before displaying a new start/reset prompt."""
         with self._lock:
-            value = getattr(self, name)
-            setattr(self, name, False)
-            return value
+            self._window = "teleop" if teleop else "idle"
+            self._request = None
+            self._zero = False
+
+    def take(self, flag: str) -> bool:
+        with self._lock:
+            if self._quit or not self.alive or self._request != flag:
+                return False
+            # A stop erased every earlier request. Only a fresh idle r/t can re-arm.
+            if self._window == "idle":
+                self._stop = False
+            self._request = self._window = None
+            return True
+
+    def acknowledge_dry_stop(self) -> None:
+        """Only the non-sending dry test consumes a stop without a fresh start."""
+        with self._lock:
+            self._stop = False
 
     def outcome(self) -> str:
         """Feedback for the running step: '', 'success', 'F0'..'F8' or 'x' (also on q).
@@ -109,6 +126,7 @@ class Operator:
             return verdict
 
     def begin(self) -> None:
-        """Clear everything from the reset before an attempt starts."""
+        """Reset verdict keys only. A stop between the start key and this call stays latched."""
         with self._lock:
-            self._verdict, self._zero, self._stop, self._start, self._reset = "", False, False, False, False
+            self._request = self._window = None
+            self._verdict, self._zero = "", False

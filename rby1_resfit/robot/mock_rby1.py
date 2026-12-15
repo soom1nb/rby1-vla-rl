@@ -38,6 +38,7 @@ class _MockCamera:
         img[..., 0] = self._n % 256
         img[: 8 + self._n % 32, :, 1] = 255
         self.latest_timestamp = time.perf_counter()
+        self.last_color_read = (img, self.latest_timestamp)
         return img
 
     read = async_read
