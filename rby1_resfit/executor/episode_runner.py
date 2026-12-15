@@ -28,6 +28,10 @@ class Observation:
 TERMINAL = ("success", "F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8")
 
 
+class SafetyStop(Rejected):
+    """A stop after the first command was sent but before any transition was recorded (F8, no data)."""
+
+
 class EndAttempt(Exception):
     """Operator ended the attempt before the next transmission. args[0] is the outcome. Nothing was sent."""
 
@@ -121,6 +125,7 @@ def collect(
     axes, limit = learner.config.rotation_axes, np.array(learner.config.scale)
     notes = {} if notes is None else notes
     stamp = -np.inf
+    sent_before = getattr(env, "sent", 0)
 
     def feedback(sample, previous, sent):
         nonlocal stamp
@@ -146,7 +151,8 @@ def collect(
             raise SystemFault("watchdog unavailable")
 
     # docs/08 §2: a limit stop after the first command is an F8 failure with
-    # reward 0. Dropping it would hide exactly the residuals that push too hard.
+    # reward 0 on the last sent command. A rejected proposal is not stored: the
+    # buffer action is always a command that was sent (docs/07 buffer tuple).
     # System faults and rejections before any command still raise.
     outcome = ""
     try:
@@ -165,6 +171,7 @@ def collect(
                 policy.reset()
                 alignment_step = t
             base = policy.action(obs.state, obs.images)
+            pause = policy.latency
             if t == alignment_step or (t - (alignment_step or 0)) % PREFIX == 0:
                 chunk += 1
             if policy.latency >= limits.max_pause:
@@ -185,8 +192,9 @@ def collect(
                         policy.reset()
                         alignment_step = t
                         base = policy.action(obs.state, obs.images)
+                        pause += policy.latency  # both inferences happen without a command in between
                         chunk = (chunks[-1] if chunks else -1) + 1
-                        if policy.latency >= limits.max_pause:
+                        if pause >= limits.max_pause:
                             raise SystemFault("Alignment policy timeout")
                         if time.monotonic() - obs.timestamp >= limits.max_age:
                             obs = env.observe()
@@ -215,16 +223,19 @@ def collect(
             else:
                 proposal, dx = learner.act(*row, mode=mode, rng=rng)
             if zero_required and (np.any(dx) or not np.array_equal(proposal, base)):
-                raise Rejected("Nonzero proposal in zero check")
+                # A code fault, not a limit stop: after the first command it is invalid (x), never F8 data.
+                raise (SystemFault if applied else Rejected)("Nonzero proposal in zero check")
             if (
-                not np.array_equal(proposal[:7], base[:7])
+                not np.isfinite(dx).all()
+                or not np.isfinite(proposal).all()
+                or not np.array_equal(proposal[:7], base[:7])
                 or not np.array_equal(proposal[14:], base[14:])
                 or np.shape(dx) != limit.shape
                 or np.any(np.abs(dx) > limit + 1e-8)
                 or np.max(np.abs(proposal[7:14] - base[7:14]))
                 > learner.config.clip_q + 1e-6
             ):
-                raise Rejected("invalid residual")
+                raise SystemFault("invalid residual")
             try:
                 check(
                     model,
@@ -234,7 +245,7 @@ def collect(
                     proposal,
                     limits,
                     age=time.monotonic() - obs.timestamp,
-                    pause=policy.latency,
+                    pause=pause,
                 )
             except SystemFault:
                 raise
@@ -294,7 +305,7 @@ def collect(
                 "F8",
             ):
                 raise ValueError("Unrecognized operator feedback")
-            if gate.failure and outcome != "F8":
+            if gate.failure and outcome not in ("F8", "success"):  # the operator judges full insertion
                 outcome = gate.failure
             if not outcome and t + 1 == max_steps:
                 outcome = "F7"
@@ -305,6 +316,8 @@ def collect(
     except Rejected as exc:
         # Raised from env.step or the watchdog after a command: a safety stop, never discarded.
         if not applied:
+            if getattr(env, "sent", 0) > sent_before:
+                raise SafetyStop(str(exc)) from exc
             raise
         outcome = "F8"
         notes["f8_reason"] = str(exc)
@@ -314,7 +327,7 @@ def collect(
         raise ValueError("Unrecognized operator feedback")
     if not full_task and outcome in ("F0", "F1"):
         raise ValueError("Pickup and handover failures require full-task mode")
-    if outcome == "success" and (
+    if outcome == "success" and not full_task and (
         alignment_step is None or alignment_step >= len(applied)
     ):
         raise ValueError("Success without any alignment action")

@@ -2,7 +2,8 @@
 
 [개발PC] cd ~/rby1-vla-rl: python -m rby1_resfit.tools.deploy_stamp
 Then copy the checkout with deploy_stamp.json to the UPC. Without git, robot_run reads the
-stamp and hashes the files again: unchanged files give the commit, any change gives commit+hash.
+stamp and hashes the files again (rby1_resfit, the RB-Y1 plugins and LeRobot sources, configs
+excluded): unchanged files give the commit, any change gives commit+hash.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 STAMP = REPO / "deploy_stamp.json"
-PACKAGE = "rby1_resfit"
+PACKAGES = ("rby1_resfit", "rby1-lerobot", "third_party/lerobot/src")
+CONFIGS = ":!rby1_resfit/configs/*.yaml"  # configs have their own digests in the stage key
 
 
 def _sha256(path: Path) -> str:
@@ -26,9 +28,9 @@ def write(repo: Path = REPO, output: Path | None = None) -> dict:
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
 
-    if git("status", "--porcelain", "--untracked-files=all", "--", PACKAGE).strip():
-        raise SystemExit(f"[stamp] {PACKAGE}에 커밋하지 않은 변경이 있다. 커밋한 뒤 다시 만든다")
-    files = {name: _sha256(repo / name) for name in git("ls-files", "--", PACKAGE).splitlines()}
+    if git("status", "--porcelain", "--untracked-files=all", "--", *PACKAGES, CONFIGS).strip():
+        raise SystemExit(f"[stamp] {', '.join(PACKAGES)}에 커밋하지 않은 변경이 있다. 커밋한 뒤 다시 만든다")
+    files = {name: _sha256(repo / name) for name in git("ls-files", "--", *PACKAGES, CONFIGS).splitlines()}
     stamp = {"commit": git("rev-parse", "HEAD").strip(), "files": files}
     path = output or repo / STAMP.name
     path.write_text(json.dumps(stamp, indent=1, sort_keys=True) + "\n")
@@ -46,10 +48,11 @@ def stamped_version(repo: Path = REPO) -> str:
         for name in files:
             path = repo / name
             current[name] = _sha256(path) if path.is_file() else None
-        for path in (repo / PACKAGE).rglob("*.py"):
-            name = path.relative_to(repo).as_posix()
-            if name not in files and "__pycache__" not in path.parts:
-                current[name] = _sha256(path)
+        for package in PACKAGES:
+            for path in (repo / package).rglob("*.py"):
+                name = path.relative_to(repo).as_posix()
+                if name not in files and "__pycache__" not in path.parts:
+                    current[name] = _sha256(path)
     except (OSError, ValueError, KeyError, TypeError):
         return "unknown"
     if current == files:

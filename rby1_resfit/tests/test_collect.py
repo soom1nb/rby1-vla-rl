@@ -196,8 +196,9 @@ class Collect(unittest.TestCase):
         self.assertIsNone(notes["alignment_step"])
         with self.assertRaises(ValueError):
             self.case.attempt(Mock(self.model, "F1", steps=2))
-        with self.assertRaisesRegex(ValueError, "alignment"):
-            self.case.attempt(Scripted(self.model, grips, steps=2), full_task=True)
+        ep =self.case.attempt(Scripted(self.model, grips, steps=2), full_task=True, notes=(notes := {}))
+        self.assertEqual((ep.reward[-1], ep.failure_code), (1.0, ""))
+        self.assertIsNone(notes["alignment_step"])
         with self.assertRaises(ValueError):
             self.case.attempt(Mock(self.model), mode="explore", full_task=True)
 

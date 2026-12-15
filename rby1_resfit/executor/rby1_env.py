@@ -84,8 +84,15 @@ class Rby1Env:
         start = self.clock()
         raw = self.robot.get_observation()
         sample, count = self.robot.resfit_latest()
-        if sample is None or count == self._count:
-            raise SystemFault("no fresh robot state with this observation")
+        tries = 0
+        while sample is None or count == self._count:  # back-to-back reads: wait up to one period
+            if tries == 10:
+                raise SystemFault("no fresh robot state with this observation")
+            tries += 1
+            self.sleep(self.period / 10)
+            start = self.clock()
+            raw = self.robot.get_observation()
+            sample, count = self.robot.resfit_latest()
         self._count = count
         arrays = sample.arrays
         state = np.array([raw[k] for k in JOINTS], dtype=np.float32)
@@ -113,8 +120,8 @@ class Rby1Env:
         """Software stop: cancel_control. No-op if nothing was sent since the last stop."""
         self._tick = None
         if self._moving:
-            self._moving = False
             self.robot.cancel()
+            self._moving = False  # only after a confirmed cancel, so a failed stop is retried
 
     # ----- Watchdog ---------------------------------------------------------------
 
@@ -124,8 +131,16 @@ class Rby1Env:
             return
         if self.make_watchdog is None:
             raise Rejected("Real commands need the independent watchdog")
-        self.watchdog = self.make_watchdog()
-        self.watchdog.arm()
+        dog = self.make_watchdog()
+        try:
+            dog.arm()
+        except BaseException:
+            try:
+                dog.close()
+            except Exception as exc:  # noqa: BLE001 - the arm failure below is the one to report
+                self.say(f"[run] watchdog 정리 실패: {exc}")
+            raise
+        self.watchdog = dog
 
     def disarm(self) -> None:
         dog, self.watchdog = self.watchdog, None
@@ -145,6 +160,8 @@ class Rby1Env:
     def _send(self, command) -> np.ndarray:
         if not self.commands:
             raise Rejected("This session does not send commands")
+        if not self.is_mock and not self.allow_real:
+            raise Rejected("Real commands are not enabled for this session")
         command = finite(command, (16,))
         if self.watchdog is not None:
             self.watchdog.require()
@@ -207,6 +224,9 @@ class Rby1Env:
         except Rejected as exc:
             self.stop()
             return str(exc)
+        except Exception:
+            self.stop()
+            raise
         self.stop()
         return ""
 
@@ -232,6 +252,13 @@ class Rby1Env:
 
     def teleop_until_start(self, teleop, model, limits, *, timeout: float | None = None) -> str:
         """Leader arm drives the robot until r. Return 'start', 'stop', 'quit' or 'timeout'."""
+        try:
+            return self._teleop(teleop, model, limits, timeout)
+        except Exception:
+            self.stop()
+            raise
+
+    def _teleop(self, teleop, model, limits, timeout):
         teleop.request_reset()
         while not teleop.is_reset_complete():
             if self.operator.quit:

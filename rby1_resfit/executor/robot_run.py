@@ -53,6 +53,7 @@ from .kinematics import ModelM, Port
 from .operator import HELP, Operator
 from .pi05_client import ChunkPolicy, Pi05
 from .rby1_env import Rby1Env
+from .episode_runner import SafetyStop
 from .session import load_policy, run_attempt
 from .stage_detector import StageDetector
 
@@ -71,27 +72,36 @@ DRY_BLOCKING = ("torque/current",)
 ZERO_CHECK = "Nonzero proposal in zero check"
 
 
-def code_version() -> str:
-    """HEAD commit, plus a hash of uncommitted changes under rby1_resfit.
+CODE_PATHS = ("rby1_resfit", "rby1-lerobot", "third_party/lerobot/src", ":!rby1_resfit/configs/*.yaml")
 
-    Without git, the deployed stamp (tools/deploy_stamp.py, ADR-045). 'unknown' if neither.
+
+def code_version() -> str:
+    """HEAD commit, plus a hash of uncommitted changes (untracked contents included) in the code we run.
+
+    Configs are not code: safety.yaml and robot.yaml have their own digests in the stage key.
+    Without a .git folder, the deployed stamp (tools/deploy_stamp.py, ADR-045). 'unknown' if neither.
     """
 
     def git(*args):
         return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout
 
+    if not (REPO / ".git").exists():
+        return stamped_version(REPO)
     try:
         head = git("rev-parse", "HEAD").strip()
-        changes = git("status", "--porcelain", "--untracked-files=all", "--", "rby1_resfit")
-        changes += git("diff", "HEAD", "--", "rby1_resfit")
+        changes = git("status", "--porcelain", "--untracked-files=all", "--", *CODE_PATHS)
+        changes += git("diff", "HEAD", "--", *CODE_PATHS)
+        for name in git("ls-files", "--others", "--exclude-standard", "--", *CODE_PATHS).splitlines():
+            changes += name + hashlib.sha256((REPO / name).read_bytes()).hexdigest()
     except (OSError, subprocess.CalledProcessError):
         return stamped_version(REPO)
     return head if not changes else f"{head}+{hashlib.sha256(changes.encode()).hexdigest()[:12]}"
 
 
-def stage_key(safety, port: Port, checkpoint_id: str, init: Path | None, mock: bool) -> dict:
+def stage_key(safety, port: Port, checkpoint_id: str, init: Path | None, mock: bool, config: Path | None = None) -> dict:
     return {"code": code_version(), "safety": safety.digest, "calibration": port.id, "pi05": checkpoint_id,
-            "init": None if init is None else digest(init), "mock": mock}
+            "init": None if init is None else digest(init), "mock": mock,
+            "config": None if config is None else digest(config)}
 
 
 def healthy(stage: str, records: list[dict], safety) -> bool:
@@ -226,6 +236,7 @@ class Context:
     starts: dict | None = None  # catalogue references by id
     tolerance: list | None = None
     catalogue: str | None = None  # sha256 of the catalogue file
+    blind: bool = False  # ab: console messages never show error text (it could name the policy)
 
     def wait(self, seconds: float = 0.05) -> None:
         self.env.beat()
@@ -268,6 +279,10 @@ def reset(ctx: Context) -> str:
     except SystemFault as exc:
         ctx.env.stop()
         ctx.say(f"[run] 리셋 중 시스템 오류: {exc}. 정지했다. t로 다시 시도한다")
+        return "stop"
+    except Exception as exc:  # noqa: BLE001 - ADR-040: stop, report, wait for the operator
+        ctx.env.stop()
+        ctx.say(f"[run] 리셋 중 예상하지 못한 오류: {type(exc).__name__}: {exc}. 정지했다. t로 다시 시도한다")
         return "stop"
     finally:
         ctx.env.disarm()
@@ -388,7 +403,10 @@ def attempt(ctx: Context, spec: Spec):
                     video=video,
                 )
         finally:
-            ctx.env.disarm()
+            try:
+                ctx.env.stop()
+            finally:
+                ctx.env.disarm()
         record["result"] = "x" if ep is None else ""
         if ep is None:
             record["reason"] = "operator x/q"
@@ -396,6 +414,12 @@ def attempt(ctx: Context, spec: Spec):
         ctx.env.stop()
         ep = None
         record.update(result="x", reason=f"system: {exc}", system_fault=True)
+        if str(exc) == ZERO_CHECK:
+            record["zero_check"] = True
+    except SafetyStop as exc:  # a stop right after the first command: F8, nothing to learn from
+        ctx.env.stop()
+        ep = None
+        record.update(result="0", failure_code="F8", f8_reason=str(exc), steps=1, transitions=0)
     except (TimeoutError, ConnectionError) as exc:  # π0.5 request
         ctx.env.stop()
         ep = None
@@ -404,7 +428,7 @@ def attempt(ctx: Context, spec: Spec):
         record.update(result="not_started", reason=str(exc))
         if str(exc) == ZERO_CHECK:
             record["zero_check"] = True
-        ctx.say(f"[run] 시작하지 않음: {exc}. 리셋 후 다시 r")
+        ctx.say(f"[run] 시작하지 않음: {'사유는 실행 기록에' if ctx.blind else exc}. 리셋 후 다시 r")
     except Exception as exc:  # noqa: BLE001 - Q6: stop, invalid, keep the session
         ctx.env.stop()
         ep = None
@@ -416,7 +440,8 @@ def attempt(ctx: Context, spec: Spec):
     elif not video.index:
         shutil.rmtree(folder)
     if record.get("system_fault"):
-        ctx.say(f"[run] 무효(x)로 기록하고 정지했다: {record['reason']}. 확인한 뒤 t 또는 r")
+        reason = "사유는 실행 기록에" if ctx.blind else record["reason"]
+        ctx.say(f"[run] 무효(x)로 기록하고 정지했다: {reason}. 확인한 뒤 t 또는 r")
     if ep is not None:
         ep = confirm(ctx, ep)
         if ep is None:
@@ -539,7 +564,6 @@ def run_dry(ctx: Context) -> dict:
         ctx.env.pace()
     observed = len(ages)
     return {
-        "stage": "dry",
         "frames": observed,
         "events": dict(events),
         "blocking_events": {k: v for k, v in events.items() if k.startswith("system") or k in DRY_BLOCKING},
@@ -647,7 +671,9 @@ def stage_ab(ctx: Context, plan_dir: Path, checkpoint: Path) -> dict:
     from .evaluation import records as logged
 
     check_actor(ctx, checkpoint)
-    binding = {"mock": ctx.mock, "safety": ctx.safety.digest, "calibration": ctx.port.id, "pi05": ctx.key["pi05"],
+    ctx.blind = True
+    binding = {"mock": ctx.mock, "code": ctx.key["code"], "config": ctx.key.get("config"), "prompt": ctx.prompt,
+               "safety": ctx.safety.digest, "calibration": ctx.port.id, "pi05": ctx.key["pi05"],
                "init": ctx.key["init"], "checkpoint": digest(checkpoint), "max_steps": ctx.safety.max_steps,
                "catalogue": ctx.catalogue, "tolerance": ctx.tolerance}
     schedule = BlindSchedule(plan_dir, ctx.starts, binding, logged(ctx.run, "ab"))
@@ -800,7 +826,7 @@ def build(args, stage: str) -> Context:
     checkpoint_id = MockPi05.checkpoint_id if args.mock else args.checkpoint_id
     if not checkpoint_id:
         raise SystemExit("[run] --checkpoint-id(π0.5 서버가 서빙하는 체크포인트 이름)가 필요하다")
-    key = stage_key(safety, port, checkpoint_id, args.init, args.mock)
+    key = stage_key(safety, port, checkpoint_id, args.init, args.mock, args.config)
     catalogue, tolerance = getattr(args, "catalogue", None), getattr(args, "start_tolerance", None)
     starts = None
     if (catalogue is None) != (tolerance is None):

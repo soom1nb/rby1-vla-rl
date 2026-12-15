@@ -190,11 +190,10 @@ class RobotRunTests(unittest.TestCase):
         self.mock("full", "fullrun", "--attempts", 1, "--mock-steps", 25, "--checkpoint", self.files["init.pt"])
         (record,) = lines(self.root / "fullrun/cycle_log.jsonl")
         self.assertEqual((record["result"], record["full_task"], record["alignment_step"]), ("1", True, 13))
-        # Success key before the regrasp ends, then q.
-        self.mock("full", "fullrun2", "--attempts", 1, "--mock-steps", 8, "--mock-verdicts", "1,q")
-        early, quit = lines(self.root / "fullrun2/cycle_log.jsonl")
-        self.assertEqual((early["result"], quit["result"]), ("x", "x"))
-        self.assertIn("alignment", early["reason"])
+        # The operator judges full insertion: a success before the gate turned on still counts (I-01, E-06).
+        self.mock("full", "fullrun2", "--attempts", 1, "--mock-steps", 8)
+        (early,) = lines(self.root / "fullrun2/cycle_log.jsonl")
+        self.assertEqual((early["result"], early.get("alignment_step")), ("1", None))
 
     def test_full_task_export_requires_stage_review(self):
         from rby1_resfit.executor.evaluation import export_full
