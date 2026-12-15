@@ -3,8 +3,8 @@
 > 목적: π0.5 단독(A/B 중 하나)과 π0.5+residual의 정렬~삽입 성공률을 blind A/B로 비교하고, 전체 작업을 확인하는 절차와 기록 양식을 정한다.
 > 논문 IV-B "Evaluation protocol"(장면 무작위, A/B 무작위 배정, 같은 초기 상태, 끝난 뒤 공개)을 따른다.
 
-- 상태: 배정표 생성과 집계 구현 완료. 실로봇 평가 전
-- 마지막 수정: 2026-12-14
+- 상태: 시작 자세 추출(`tools/sample_starts.py`), 배정 실행(`robot_run ab`), 영상과 집계를 모의 환경에서 확인했다(`python -m rby1_resfit.e2e 8`, `9`). 실로봇 평가 전이다
+- 마지막 수정: 2026-12-15
 
 ## 1. 비교 대상
 
@@ -52,7 +52,7 @@
 | 시작 | ready pose, 커넥터는 책상 표시 영역 안의 무작위 위치 |
 | 시행 수 | 10 [결정 필요] |
 | 비교 | 12/18 π0.5 단독 전체 작업 결과(async 클라이언트)와 단계별 도달률을 비교한다. 실행기가 다르므로 참고용이다 |
-| 기록 | 단계별 성공(1~5), residual ON 시점 스텝, 실패 코드 |
+| 기록 | 단계별 성공(1~6), residual ON 시점 스텝, 실패 코드 |
 | 영상 | front와 손 B 손목 영상, 성공 사례 대표 영상 1개 편집 |
 
 ## 5. 배정표 생성과 결과 집계
@@ -67,12 +67,13 @@ python -m rby1_resfit.tools.ab_assign plan results/eval --pairs 30 --seed 1223 -
 
 - 새 폴더에 `scores.csv`, `ab_key.json`, `full.csv`가 생긴다. 기존 폴더는 덮어쓰지 않는다.
 - `--seed`는 시작 조건 추출을 재현하는 값이다. 같은 쌍의 두 행은 `start_id`와 `reset_seed`가 같다. 라벨별 정책과 A/B 실행 순서는 각각 별도의 난수 추첨으로 정한다. 재실행해도 배정은 달라지므로 키를 보존한다.
-- 실제 실험에는 예약한 시작 조건과 학습 시드를 `--starts starts.json --training-seeds training_seeds.json`으로 지정한다. 시작 조건 파일은 `{"s017": 5017, "s018": 5018}` 같은 고유 ID와 리셋 시드 매핑이며, 학습 시드 파일은 `[42, 77]` 같은 정수 목록이다. 도구는 이미 학습에 쓴 리셋 시드를 제외하고 부족하면 중단한다. 두 파일을 생략한 예시는 리셋 시드와 ID만 생성하며 실제 자세 분포나 학습 데이터와의 중복은 확인하지 못한다.
+- 실제 실험에는 `tools/sample_starts.py`로 만든 평가용 시작 자세 목록과 포트 보정 파일을 `--catalogue eval_starts.json --calibration port.npz`로 지정한다. 도구는 학습용 목록과 겹치는 자세를 쓰지 않는다. 생략한 예시는 리셋 시드와 ID만 만들며 실제 자세 분포는 확인하지 못한다.
+- 시행은 `python -m rby1_resfit.executor.robot_run ab --plan results/eval ... --catalogue eval_starts.json --start-tolerance ...`로 실행한다(`docs/09` 명령 블록). 실행기는 판정자에게 A/B만 보여 주고, `scores.csv`의 `result`, `failure_code`, `steps`, `safety_events`, `front_video`, `left_video`, `note`를 시행 순서대로 채운다. note는 중립 문구(`operator x`, `system stop (see run log)`)만 쓴다. 재개할 때 기존 행이 실행 기록(cycle_log)과 다르거나 설정(`evaluation_setup.json`)이 바뀌었으면 거부한다.
 - 실행 담당자는 봉인 파일의 `trial`과 `policy`를 사용하고 판정자에게는 A/B만 표시한다. 동일한 체크포인트, 안전 설정, 캘리브레이션 ID와 시작 자세를 별도 기록한다. CSV 자체로 물리적 시작 상태의 일치 여부를 검증할 수는 없다.
 
 ### 5-2. 판정자
 
-`scores.csv`의 순서와 앞 여섯 열(`trial`부터 `label`까지)을 유지한다. 한 행에 한 번의 시도를 기록한다. 영상 ID와 메모에 실제 정책 이름이 노출되지 않도록 한다.
+`robot_run ab`가 채운 `scores.csv`를 영상으로 검수한다. 순서와 앞 여섯 열(`trial`부터 `label`까지)을 유지한다. 한 행에 한 번의 시도를 기록한다. 영상 ID와 메모에 실제 정책 이름이 노출되지 않도록 한다.
 
 | 열 | 기록 방법 |
 |---|---|
@@ -97,9 +98,12 @@ python -m rby1_resfit.tools.ab_assign score results/eval
 
 ### 5-4. 전체 작업
 
-`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다.
+`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, head_grasp, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다.
+
+동기 실행기의 전체 작업 실행(`robot_run full`)은 판정자의 단계 검토(`review.json`, 키는 영상 폴더 이름, 값의 `through`는 `none` 또는 마지막 완료 단계)와 합쳐 `full.csv`를 만든다. F0/F1 판정과 검토가 어긋나면 거부한다.
 
 ```bash
+python -m rby1_resfit.executor.evaluation full --run <full_run> --annotations review.json --output full.csv
 python -m rby1_resfit.tools.ab_assign full results/eval/full.csv
 ```
 

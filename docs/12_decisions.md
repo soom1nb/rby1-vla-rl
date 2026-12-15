@@ -183,6 +183,119 @@
   - `use_torque`: 관측 차원이 바뀐다
 - 근거: lerobot 0.5.1, 0.6.1, 0.7.1의 record 루프가 같은 구조임을 확인했다(`docs/05` §3-1).
 
+### ADR-027 왼손 최초 파지와 재전달
+- 2026-12-14. 동작 순서와 지시문은 ADR-001, 020, 021의 일부를 갱신한다. 왼손으로 먼저 집고 오른손이 헤드를 잡아 방향을 맞추며 왼손에 다시 전달한다. 오른손은 보드를 지지하고 왼손은 포트 정렬과 삽입을 수행한다.
+- 지시문 원본은 `rby1_resfit/configs/robot.yaml`이다. 정렬 전용은 재전달 이후부터 시작한다.
+- 2026-12-15 사용자 확정(ADR-035).
+
+### ADR-028 learner는 옆PC GPU에서만 실행
+- 2026-12-14 / 확정 / 사용자
+- 결정: `rl.learner_service`는 옆PC GPU에서 돈다. CUDA가 없거나 `--device`가 cuda가 아니면 경고를 출력하고 실행을 거부한다(종료 코드 2). CPU 대체 실행은 없다.
+- 실행기 쪽 actor 추론: UPC 실행기 프로세스 안에서 actor 스냅숏을 읽어 추론한다(Claude 구현안, Q7 참고). 통합본의 `dry`는 actor를 읽지 않는다(ADR-039). UPC actor 추론 시간을 어느 단계 기록으로 확인할지는 [결정 필요](Q7).
+
+### ADR-029 learner 지연 1 에피소드 허용과 사이클 로그
+- 2026-12-14 / 확정 / 사용자
+- 결정
+  - learner가 리셋보다 오래 걸리면 다음 시도는 직전 스냅숏으로 시작한다. 실행기는 "완료 시도 수 − 1" 이상을 반영한 스냅숏을 쓰고, 더 늦으면 기다린다.
+  - 에피소드별 사이클 시간(시도 / 리셋 / learner)을 남긴다. [UPC] `cycle_log.jsonl`, [옆PC] `learner_log.jsonl`(`docs/07` §7).
+
+### ADR-030 체크포인트 보존
+- 2026-12-14 / 확정 / 사용자
+- 결정: 최신 3개 + 25 에피소드마다 1개 + eval 최고 1개를 남기고 나머지는 자동 삭제한다(`rl/retention.py`). eval 최고는 `eval_scores.json`의 성공률 최고, 같으면 나중 것이다.
+- 근거: 체크포인트가 개당 약 213 MB라 200 에피소드면 약 43 GB다.
+
+### ADR-031 회전 residual은 config 플래그, 기본 꺼짐
+- 2026-12-14 / 확정(한계값은 [결정 필요]) / 사용자
+- 결정: 손목 각도 보정 1~2축을 `rotation_axes`/`rotation_scale`로 추가했다(`docs/07` §2-1). 기본은 꺼짐이다. 켤지는 12/18 π0.5 평가의 F3 원인 비율을 보고 정한다(Q16).
+
+### ADR-032 실장비 실행기 구조와 단계 강제
+- 2026-12-14 / 확정 / 사용자 요구, 구현은 Claude. 2026-12-15 통합에서 정지(ADR-036), 단계(ADR-039), 전체 작업 실행(ADR-043)이 바뀌었다
+- 결정
+  - 안전 값은 `configs/safety.yaml` 한 파일에 둔다. null이 있으면 실행을 거부하고, 명령 단계는 승인자·날짜도 요구한다.
+  - 명령 유지는 `HoldRby1`(hold 1 s, ADR-009)로 한다. 정지는 측정 자세 유지 명령이며 `disconnect`를 쓰지 않는다.
+  - 단계는 dry → base_only → zero → train 순서다. eval과 ab는 zero 뒤에 연다. 앞 단계 통과 기록(같은 safety digest, 보정, π0.5 체크포인트, mock 여부)이 없으면 거부한다(`docs/08` §0).
+  - 보정을 켠 전체 작업 실시간 실행은 12/22 이후로 미룬다. 지금 실행기는 정렬~삽입 구간만 다룬다.
+- Claude가 정한 세부: dry는 정렬 자세를 만들 수 없어 자세에 따라 달라지는 거부는 통과를 막지 않는다. F8은 운영자가 바꾸거나 `x`로 뺄 수 없다. zero 기본 횟수는 `docs/11`의 10회다.
+
+### ADR-033 시도 사이 리셋 키 `t`
+- 2026-12-14 / 제안 / Claude. 2026-12-15 사용자 확정(ADR-038). 리셋 동작은 ADR-038이 대체한다
+- 내용: `t` = 포트 −z로 천천히 후퇴(세 각도 유지, 안전 검사) → 공식 ready 자세 → 리더암을 같은 자세로 맞춤(`reset_*_arm_on_record`) → 텔레옵. 리더 그리퍼는 로봇 그리퍼 명령값과 0.15 안으로 맞춰야 이어받는다. 후퇴 거리·속도, ready 시간은 safety.yaml `reset`이다([결정 필요]).
+- 이유: 그리퍼가 연결할 때 호밍하고 `disconnect`에서 전원이 꺼지므로, 시도마다 프로세스를 끄고 켜며 리셋할 수 없다.
+- 사용자가 원하지 않으면 뺀다(Q17). 빼면 리셋 방법을 따로 정해야 한다.
+
+### ADR-034 deadman 장치 없음 (Q10)
+- 2026-12-14 / 확정 / 사용자. review-fixes 브랜치의 ADR-027을 통합하면서 번호를 바꿨다(feature 브랜치의 ADR-027 "왼손 최초 파지와 재전달"과 번호가 겹쳤다).
+- 지속 입력 deadman 장치는 쓰지 않는다. 보조자가 하드웨어 EMO를 손에 들고 대기하고, 소프트웨어 정지는 `s` 키다. 시도 시작은 `r`이다.
+
+### ADR-035 작업 순서와 지시문 확정 (ADR-027 확정, ADR-001·020·021 일부 대체)
+- 2026-12-15 / 확정 / 사용자
+- **확정 순서: 왼손이 책상 위 커넥터를 집고 → 오른손으로 넘기고(오른손이 헤드를 잡고 왼손이 놓음) → 방향을 맞추며 다시 왼손으로 넘긴 뒤 왼손이 정렬·삽입한다(오른손은 보드 지지).**
+- 지시문은 `rby1_resfit/configs/robot.yaml`의 `task_prompt` 하나다: `Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand.`
+- residual 대상은 그대로 왼팔 7관절이다(삽입 손 = 왼손, `insert_hand: left`).
+- 교차검증 사양(`docs/crossval/GEMINI_CROSSVAL.md` §2)의 작업 순서 줄과 지시문 줄을 이 결정에 맞춰 고쳤다. 다른 줄은 바꾸지 않았다.
+- 이전 지시문으로 녹화한 데이터는 변환 단계에서 이 지시문으로 통일한다(ADR-042).
+
+### ADR-036 소프트웨어 정지 = `cancel_control`
+- 2026-12-15 / 확정 / 통합 판단(사용자 확인 사실 기반)
+- 정지(운영자 `s`, 안전 한계 F8, 시도 중 예외, watchdog)는 모두 명령 스트림 취소와 `cancel_control()` 한 번이다. 측정 자세 hold 명령을 주기적으로 다시 보내는 방식(review-fixes `HoldRby1.hold_here`, `keep_holding`)은 쓰지 않는다.
+- 근거
+  1. `cancel_control` 이후 팔 힘이 빠지지 않는다(사용자 확인, 2026-12-15). `docs/08` §3 표를 갱신했다.
+  2. 공식 플러그인도 다른 제어를 끊을 때 `cancel_control` → `wait_for_control_ready` → 새 command stream을 쓴다(`rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/rby1.py:492-520`). 정지 뒤 재개 경로가 공식 코드에 있다.
+  3. 호출 한 번이고 성공 여부를 bool로 돌려준다(`rby1-sdk/include/rby1-sdk/robot.h:329`). 주기적 재전송이 필요 없으므로, 프로세스가 블로킹되거나 종료되면 정지 목표가 만료되는 문제(review-fixes 분석 B1, B4)가 생기지 않는다.
+  4. 독립 watchdog 프로세스(ADR-037)도 자기 연결로 같은 호출을 한다. 정지 경로가 하나로 같다.
+  5. 그리퍼는 별도 Dynamixel 버스(플러그인 그리퍼 스레드)로 움직이므로 `cancel_control`이 그리퍼 목표를 바꾸지 않는다 [추정: `rby1.py:373-378`의 그리퍼 연결 경로]. `disconnect()`는 그리퍼 전원을 끄므로 정지 경로에서 쓰지 않는다.
+- 남은 확인: hold 만료 뒤 거동, `cancel_control` 뒤 control manager 상태와 그리퍼 거동은 `docs/08` §3 시험으로 확인한다.
+
+### ADR-037 독립 watchdog 프로세스 채택
+- 2026-12-15 / 확정 / 통합 판단
+- feature 브랜치의 `safety/watchdog.py`를 쓴다. 실장비 시도마다 별도 프로세스(spawn)가 자기 SDK 연결로 5 ms마다 양팔 토크(중력 보상 후)·전류, 메인 프로세스 heartbeat(`max_pause`), 부모 프로세스 생존, 운영자 중단을 본다. 이상이면 `cancel_control`(ADR-036)을 부른다.
+- 근거
+  1. 사양이 "watchdog 상실"을 시스템 결함으로 정의한다. review-fixes의 `watchdog_active`는 같은 프로세스 안의 판정(연결, 키 터미널, hold 값)이어서 메인 프로세스가 멈추면 아무것도 하지 못한다.
+  2. 토크·전류 감시 주기가 제어 루프(30 Hz)보다 짧다(200 Hz). 3중 힘 보호(ADR-022)의 토크·전류 항목을 제어 루프 지연과 무관하게 지킨다.
+  3. 정지 동작이 ADR-036과 같다.
+- 분류: watchdog이 측정한 부하 한계와 운영자 정지는 `Rejected`(첫 명령 이후면 F8)이고, watchdog 연결·heartbeat 상실은 `SystemFault`(x)다.
+
+### ADR-038 리셋 키 `t` 유지와 리셋 명령 제한 (ADR-033 확정)
+- 2026-12-15 / 확정 / 사용자
+- `t` 리셋을 유지한다. 리셋 명령도 안전 검사를 통과해야 하고, **저속 관절공간 이동만** 허용한다.
+- 구현: 후퇴 목표(포트 −z, J⁺로 한 번 계산한 관절 목표)와 ready 관절 자세(`safety.yaml` `reset.ready_q`)로 가는 관절공간 선형 보간만 보낸다. 스텝마다 관절 변화량이 `reset.max_joint_speed_rad_s / 30`을 넘지 않는다. 토르소·헤드를 움직이는 공식 `move_to_ready_pose`는 쓰지 않는다. 텔레옵 명령도 같은 리셋 검사를 거친다.
+- 리셋 검사 항목: NaN·inf, 관측 신선도, 관절 한계, 스텝당 변화량(리셋 속도), 토크·전류, 추종 오차. 포트 작업공간 박스와 over_insertion은 정책 명령에만 적용한다(리셋은 포트 밖으로 나가는 동작이다).
+
+### ADR-039 실행 단계: mock → dry → base_only → zero → train
+- 2026-12-15 / 확정 / 사용자
+- `mock`은 로봇에 접속하지 않는 별도 단계이고, 같은 코드(git 커밋)로 mock이 통과해야 dry를 열 수 있다.
+- `dry`는 실로봇 읽기 전용이다(명령 미전송). 접속만으로 서보가 켜지고 그리퍼가 호밍되므로 `--real`과 `executor.allow_real: true`가 모두 있어야 접속한다.
+- 단계 통과 기준(dry 관측 시간, base_only·zero 최소 유효 시도)은 `safety.yaml` `stages` 절에서만 읽는다. CLI 인자로 낮출 수 없다.
+
+### ADR-040 시도 중 예상하지 못한 예외
+- 2026-12-15 / 확정 / 사용자
+- 안전 한계 위반(`Rejected`, 첫 명령 이후)은 F8로 저장한다.
+- 그 밖의 예외(카메라·SDK 오류, 코드 오류 등)는 무효(x)다: 정지(ADR-036) → 기록(cycle_log, 예외 종류와 메시지) → 운영자 대기. 세션은 유지한다. 버퍼에 넣지 않는다.
+
+### ADR-041 hold_time 1.0 고정과 단계 기준 위치
+- 2026-12-15 / 확정 / 사용자
+- `safety.yaml` `hold.hold_time_s: 1.0`. 로더는 1.0이 아니면 거부한다.
+- 단계 통과 기준은 `safety.yaml` `stages`: dry 30 s, base_only 유효 10회, zero 유효 10회.
+
+### ADR-042 공식 도구 우선과 녹화 데이터 호환
+- 2026-12-15 / 확정 / 사용자
+- 공식 스크립트·도구(openpi, LeRobot, lerobot_conversion, rby1-sdk 예제)를 먼저 쓴다. `rby1_resfit` 코드는 공식 도구로 안 되는 부분만 최소로 작성한다. norm stats는 openpi `scripts/compute_norm_stats.py`만 쓴다.
+- 12/15 수집 데이터는 어느 브랜치의 녹화 래퍼로 녹화됐든 통합본의 QA·변환·시연 버퍼 생성이 읽는다. 지시문이 최종 지시문(ADR-035)과 다르면 v3→v2.1 변환 단계에서 최종 지시문으로 통일하고 원래 지시문을 `meta/resfit_selection.json`에 남긴다.
+
+### ADR-043 브랜치 통합 구조
+- 2026-12-15 / 확정 / 통합(사용자 승인한 `docs/merge/plan.md`)
+- 근거와 컴포넌트별 채택은 `docs/merge/plan.md`에 있다.
+- 통합 중 정한 세부(근거는 `docs/merge/plan.md` §1~§5)
+  - 실행 진입점은 `executor.robot_run` 하나다: `mock-setup`, `mock`, `dry`, `base_only`, `zero`, `train`, `eval`, `ab`, `full`. feature 브랜치의 `executor.loop`와 `robot/live.py`는 옮기지 않았다.
+  - 단계 기록 키: `mock`은 코드(git 커밋 + `rby1_resfit` 변경 해시)만, dry부터는 코드, safety.yaml digest, 포트 보정 ID, π0.5 체크포인트 ID, init.pt sha256, mock 여부. 통과는 증거 파일 sha256과 `safety.yaml` `stages` 기준을 다시 확인해야 인정된다. 형식이 맞지 않는 증거는 통과가 아니다. 사슬 단계를 다시 시작하면 그 뒤 통과가 취소된다.
+  - watchdog(ADR-037)은 시도와 리셋마다 켜고 끈다.
+  - 접속할 때 로봇 DB를 쓰지 않는다: `HoldRby1.configure()`는 저역통과 `joint_position_command.cutoff_frequency`를 읽어 5.0인지 확인만 하고, 다르면 시작하지 않는다(`set_parameter` 미사용).
+  - 시도마다 front·left 영상(`tools/episode_logger.py`)을 남긴다. train·eval·ab는 시작 자세 목록(`tools/sample_starts.py`, `--catalogue`와 실측 허용 오차 4개)을 선택적으로 받고, 첫 명령 전에 수동 리셋 자세를 확인한다.
+  - A/B는 `robot_run ab`가 `ab_assign` 계획 폴더의 `scores.csv`를 순서대로 채운다. 실험 설정에 묶이고(`evaluation_setup.json`), 재개할 때 앞선 결과를 `cycle_log.jsonl`과 대조한다. 판정자가 보는 메모에는 오류 문구를 쓰지 않는다(정책 정체 노출 방지).
+  - learner 점수(`eval_scores.json`)는 실행기 `cycle_log.jsonl`의 eval 기록에서 만든다. mock과 전체 작업 기록은 점수에서 뺀다.
+  - 검증: `python -m rby1_resfit.e2e <1..10|all>`가 완료 기준 1~10을 mock으로 돌리고, `./verify.sh`가 단위 테스트 다음에 전부 실행해 `docs/merge/verify_result.md`를 쓴다.
+  - Claude가 정한 값(사용자가 원하면 뺀다): mock 운영자 대역(`MockDriver`)은 20회 시도 뒤 `q`, 리셋 검사의 스텝 비교 여유 1e-6 rad(float32 반올림), 텔레옵 명령의 스텝 한계는 리셋 속도가 아니라 `limits.step`.
+
 ## 2. 미결 질문
 
 | # | 질문 | 담당 | 기한 | 관련 |
@@ -192,16 +305,18 @@
 | ~~Q3~~ | 제어 모드 → **해결: position**(ADR-022) | – | – | `docs/08` §4 |
 | ~~Q4~~ | 단계 키 입력 → **해결: 보조자 키보드**(ADR-023) | – | – | `docs/05` §3-1 |
 | Q5 | 전체 FT와 LoRA 중 선택(GPU서버 VRAM) | 선임 | 12/16 | `docs/06` §1 |
-| Q6 | 옆PC VRAM: π0.5 서버, actor, learner를 함께 돌릴 수 있는지 | 선임 | 12/17 | `docs/07` §7 |
-| Q7 | actor 추론 위치(옆PC 또는 UPC)와 포트 | 나 | 12/17 | `docs/03` §2 |
-| Q8 | 자동 규칙 수치(g, d, N), T_max, 시작 조건 오프셋 | 나 | 12/16~17(시연 분포 확인 후) | `docs/04` |
-| Q9 | action_scale, 안전 한계 수치 승인 | 선임 | 12/18 | `docs/07` §5, `docs/08` §1 |
-| Q10 | deadman 방식 | 나 | 12/17 | `docs/08` §2 |
+| Q6 | 옆PC VRAM: π0.5 서버와 learner를 함께 돌릴 수 있는지(actor는 UPC로 옮김, ADR-028) | 선임 | 12/17 | `docs/07` §7 |
+| Q7 | actor 추론 위치 → 구현안: UPC 실행기 안에서 스냅숏 추론(ADR-028). 통합본 dry는 actor를 읽지 않으므로 지연 확인 방법을 정한다 [결정 필요] | 나 | 12/17 | `docs/03` §2 |
+| Q8 | 자동 규칙 수치(g, d, N), T_max, 시작 조건 오프셋. 후보는 `pilot_report` safety_candidates, 값은 safety.yaml `gate` | 나 | 12/16~17(시연 분포 확인 후) | `docs/04` |
+| Q9 | action_scale, 안전 한계 수치 승인(safety.yaml `approved_by`) | 선임 | 12/18 | `docs/07` §5, `docs/08` §1 |
+| ~~Q10~~ | deadman 방식 → **해결: 장치 없음. 보조자 EMO + `s` 키**(ADR-034) | – | – | `docs/08` §2 |
 | Q11 | 평가 시행 수(π0.5 단독 10/20, A/B 30쌍, 전체 작업 10) | 선임 | 12/18 | `docs/06` §5, `docs/10` |
 | Q12 | RL 에피소드 예산(200) | 나·선임 | 12/21 | `docs/07` §6 |
 | ~~Q13~~ | Claude 실행 범위 → **해결: mock만 직접**(ADR-024) | – | – | `docs/08` §0 |
 | ~~Q14~~ | 레포 경로 → **해결: `~/rb`**(ADR-025) | – | – | `docs/03` §1 |
 | Q15 | 힘 보호 임계 최종값(토크·전류, 포트 근처 속도, residual 크기) | 선임 승인 | 12/18 | `docs/08` §4 |
+| Q16 | 회전 residual을 켤지, 켠다면 축과 한계(rad) | 나·선임 | 12/18(π0.5 평가 F3 비율 확인 후) | `docs/07` §2-1, ADR-031 |
+| ~~Q17~~ | 리셋 키 `t` → **해결: 유지. 저속 관절공간 이동만, 리셋도 안전 검사**(ADR-038) | – | – | ADR-033 |
 
 ## 3. 폐기된 접근
 

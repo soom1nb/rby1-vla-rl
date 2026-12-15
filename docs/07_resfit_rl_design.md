@@ -13,7 +13,7 @@
 | 에피소드 시작 | 정렬 시작 조건(`docs/04` §3). 시작 검사에서 자동 규칙이 참이어야 한다 | 리셋은 `docs/04` §6 |
 | 제어 주기 | 30 Hz(1스텝 33.3 ms) | ADR-011 |
 | 관측 s | ① 손 B 손목 영상 84×84 RGB ② proprio: 16D 관절 상태(정규화) + 손 B EE의 T_port 기준 위치 오차 3D와 회전 오차 3D(axis-angle). 자세 오차는 시연 평균·표준편차로 z-score한다(하한 1 mm, 0.01 rad). 미터 그대로면 1e-3 크기라 망이 거의 보지 못한다 ③ a_base 16D(정규화) | front 카메라 추가 여부는 [결정 필요]. 기본은 손목 1대(`docs/01` §3) |
-| 행동 a_res | Δx ∈ ℝ³: 손 B EE 병진 보정, **T_port 좌표계**(z = 삽입축). 선택 사항으로 삽입축 회전 1D를 더할 수 있다 [결정 필요] | 스텝 단위 보정이며 누적하지 않는다 |
+| 행동 a_res | Δx ∈ ℝ³: 손 B EE 병진 보정, **T_port 좌표계**(z = 삽입축). 선택 사항으로 포트 축 회전 1~2축을 더할 수 있다(§2-1, 기본 꺼짐). 켤지는 12/18 F3 원인 비율을 보고 정한다 [결정 필요] | 스텝 단위 보정이며 누적하지 않는다 |
 | 보상 r | 완전 체결 스텝에서 1, 그 외 0 | 운영자 `1`/`0` 키(`docs/09` §1) |
 | 종료 d | 성공, 실패(F2~F8), T_max(450스텝 가정), residual OFF 전환(F4) | 시간 초과도 done=1로 두고 bootstrap하지 않는다. ResFiT 코드와 같다(`docs/02` §6-4) |
 | 할인 γ | 0.995 | 450스텝 horizon. `docs/01` §3 |
@@ -46,6 +46,19 @@ a_exec = a_base 에서 손 B 팔 7차원만 q_cmd_B로 바꾼 16D → safety →
 2. 축별로 |e|의 p90을 action_scale로 쓴다. 1~5 mm로 clip한다.
 3. 가정값은 x·y 2 mm, z(삽입축) 3 mm다.
 4. ResFiT 코드의 0.1/0.2는 정규화 공간 값이므로 그대로 옮기지 않는다(`docs/02` §8 #6, ADR-017).
+
+### 2-1. 선택: 손목 회전 residual (기본 꺼짐, ADR-031)
+
+- 설정: `configs/rl.yaml` learner의 `rotation_axes`(포트 축 0=x, 1=y, 2=z, 최대 2개)와 `rotation_scale`(축별 rad)이다. 둘 다 빈 목록이면 꺼짐이다. `configs/safety.yaml` residual의 `rotation_axes`, `rotation_scale_rad`와 같아야 한다. 다르면 실행기가 체크포인트를 거부한다.
+- 출력: Δx ∈ ℝ^(3+k)이다. 앞 3개는 병진(m), 뒤 k개는 포트 축 회전각(rad)이다. 한계는 각각 action_scale ⊙ tanh, rotation_scale ⊙ tanh다.
+- 합성: J⁺는 7×(3+k)다. 포트 좌표로 옮긴 병진 3행(R_portᵀJ_v)과 선택한 회전 k행((R_portᵀJ_ω)[axes])을 쌓아 DLS를 한 번 푼다. 그래서 회전 보정이 EE 위치를 끌고 가지 않고, 병진 보정이 선택한 각도를 바꾸지 않는다.
+
+```
+q_cmd_B = q_base_B + clip_q( J⁺[:, :3] · R_EE←port · Δx_xyz + J⁺[:, 3:] · Δθ_axes )
+```
+
+- 회전을 켜면 시연 J⁺를 다시 계산한다(`precompute_base_actions --rl-config`). 매니페스트의 `rotation_axes`가 config와 다르면 학습기가 거부한다.
+- 켤지 판단: 12/18 π0.5 단독 평가에서 F3(입구 걸림) 비율과, `pilot_report`의 `align_start_angle`(정렬 시작 때 손목 각도 오차) 분포를 본다. 한계값은 [결정 필요](승인 필요, `docs/08` §7).
 
 ## 3. 네트워크
 
@@ -106,7 +119,7 @@ a_exec = a_base 에서 손 B 팔 7차원만 q_cmd_B로 바꾼 16D → safety →
 
 | 단계 | 조건 | 행동 |
 |---|---|---|
-| 0. zero-init 실행(12/18, `real` 모드) | 학습하지 않은 actor(출력 0) | a_exec = a_base인지 확인한다(차이 < 1e-6). 실행 경로, 지연, 로깅을 검사한다 |
+| 0. zero-init 실행(12/18, `robot_run zero`) | 학습하지 않은 actor(`init.pt`, 출력 0) | a_exec = a_base인지 확인한다(차이 < 1e-6). 실행 경로, 지연, 로깅을 검사한다. 실행기는 dry → base_only → zero 통과 기록이 있어야 train을 연다(`docs/08` §0) |
 | 1. warmup 수집 | 온라인 < learning_starts | Δx = U(±0.5·scale). 전이를 저장한다 |
 | 2. critic warmup | learning_starts 도달 직후 | critic만 5k update한다(오프라인+온라인) |
 | 3. RL | 이후 | 에피소드마다 UTD × (그 에피소드 스텝 수)회 update. 탐색 noise σ를 쓴다 |
@@ -117,21 +130,27 @@ a_exec = a_base 에서 손 B 팔 7차원만 q_cmd_B로 바꾼 16D → safety →
 
 ## 7. actor/learner 통신 (논문 IV-B 방식, 공식 코드에 없음)
 
-| 항목 | 기본안 |
+구현: [옆PC] `rl/learner_service.py`, [UPC] `executor/robot_run.py`, `executor/exchange.py`
+
+| 항목 | 내용 |
 |---|---|
-| 배치 | [옆PC]에 learner 프로세스와 actor 서버 프로세스를 둔다. [UPC]에는 executor를 둔다(`docs/03` §2) |
-| 에피소드 전송 | 에피소드가 끝나면 executor가 에피소드 디렉토리를 [옆PC] `episodes/`로 rsync한다. 끝나면 `DONE` 마커 파일을 만든다 |
-| learner 루프 | `episodes/`를 감시한다 → 새 에피소드를 온라인 버퍼에 추가한다 → update를 하고 `actor_v{N}.pt`를 저장하고 `latest` 링크를 원자적으로 교체한다 |
-| actor 서버 | **에피소드 시작 때만** `latest`를 다시 로드한다. 에피소드 안에서는 가중치를 고정한다. 응답에 `weights_version`을 넣는다 |
-| 지연 허용 | learner가 늦으면 다음 에피소드는 이전 버전으로 돈다. off-policy라 허용한다. `weights_version` 차이를 로그에 남긴다 |
-| GPU 공유 | 옆PC 한 장으로 π0.5 서버, actor 추론, learner를 함께 돌린다. VRAM이 부족하면 learner를 GPU서버로 옮긴다 [결정 필요] |
+| 배치 | [옆PC] learner(GPU 필수. CUDA가 없으면 경고 후 실행 거부, ADR-028). [UPC] 실행기가 actor 스냅숏을 받아 같은 프로세스에서 추론한다. 별도 actor 서버는 두지 않는다(Q7 구현안, 확인 필요) |
+| 에피소드 전송 | 시도가 끝나면 실행기가 `online/NNNNNN.npz`를 rsync로 learner run 폴더의 `online/`에 보낸다. rsync는 임시 이름으로 쓴 뒤 이름을 바꾸므로 learner가 반쯤 쓴 파일을 읽지 않는다. 전송이 실패하면 다음 시도 전에 다시 보낸다 |
+| learner 루프 | `online/`을 0.5 s마다 본다 → 새 파일을 버퍼에 넣고 update → `ckpt/epN.pt`(전체 상태)와 `actor/epN.pt`(actor+encoder 스냅숏)를 저장하고 `actor/latest.json`을 원자적으로 바꾼다 |
+| 가중치 고정 | 실행기는 시도를 시작할 때만 스냅숏을 읽는다. 시도 안에서는 바뀌지 않는다 |
+| 지연 허용 | 다음 시도는 "완료한 시도 수 − 1" 이상을 반영한 스냅숏으로 시작한다(1 에피소드 지연 허용, ADR-029). learner가 리셋보다 오래 걸리면 직전 스냅숏으로 시작하고, 2 에피소드 이상 늦으면 기다린다 |
+| 사이클 로그 | [UPC] `<run>/cycle_log.jsonl`: 시도마다 `attempt_s`(시도), `reset_s`(리셋·텔레옵), `wait_s`·`learner_wait_s`(learner 대기), `lag`, 사용한 스냅숏, 그 스냅숏의 learner 시간. [옆PC] `learner_log.jsonl`: 에피소드마다 `learner_seconds`와 학습 지표 |
+| GPU 공유 | 옆PC 한 장으로 π0.5 서버와 learner를 함께 돌린다. VRAM은 Q6 [결정 필요] |
 
 ## 8. 체크포인트
 
-- learner는 10 에피소드마다 저장하고, 종료할 때도 저장한다.
-  - 저장 항목: actor, critic, 타깃 네트워크, 인코더, optimizer 상태, update 횟수, config 사본, `git rev-parse HEAD`, π0.5 체크포인트 id, action_scale.
-- 저장 위치: `[옆PC] ~/rb_runs/<run_name>/ckpt/step_<N>/` [기본안]
-- 온라인 에피소드 파일 자체가 버퍼 백업이다. 재시작하면 디렉토리 전체를 다시 읽는다.
+- learner는 에피소드마다 두 파일을 저장한다(ADR-030).
+  - `ckpt/epNNNNNN.pt`: actor, critic, 타깃, 인코더, optimizer, update 수, schedule, `git rev-parse HEAD`, π0.5 체크포인트 id와 보정 id, 온라인 파일 히스토리(이름+해시), RNG
+  - `actor/epNNNNNN.pt`: 실행기용 actor+encoder 스냅숏
+- 보존: 최신 3개 + 25 에피소드마다 1개 + eval 최고 1개(`eval_scores.json`의 성공률 최고, 같으면 나중 것). 나머지 `epNNNNNN.pt`는 자동 삭제한다. 다른 파일은 지우지 않는다.
+- 재시작: 가장 큰 `ckpt/epN.pt`에서 이어간다. `online/` 파일로 버퍼를 다시 채우며, 히스토리의 이름과 해시가 같아야 한다.
+- 저장 위치: `[옆PC] ~/rb_runs/<run_name>/`
+- `init.pt`(zero 단계용, update 0)는 `rl.train --online <빈 폴더>`로 만든다.
 
 ## 9. 로깅 지표
 

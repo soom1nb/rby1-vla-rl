@@ -101,3 +101,17 @@
 - [ ] 파일럿 로그로 `over_insertion`(체결 순간 명령 깊이), `g_close`, `g_empty`(쥔 값과 빈 그리퍼 값)를 정한다
 - [ ] 실장비 `Environment` 어댑터 작성 후 `dry` → `base_only` → 보정 0 `real` 순서로 확인한다
 - [ ] 학습기 체크포인트는 개당 약 213 MB다. 200 에피소드면 약 43 GB이므로 보존 규칙을 정한다
+
+## 2026-12-15 (화) — 브랜치 통합(integration/final)
+
+### 한 일
+- X(Codex)와 Y(Claude Code) 브랜치를 근거 기준으로 비교해 `integration/final`에 구성요소별로 이식했다(커밋마다 출처 브랜치와 원 해시 기록). 계획과 분석은 `docs/merge/`.
+- 단일 진입점 `executor/robot_run.py`(mock → dry → base_only → zero → train/eval/ab/full 단계 사슬), 시도 영상, 시작 자세 목록, blind A/B(`scores.csv` 자동 기록), 전체 작업 검토(`executor/evaluation.py full`)를 붙였다.
+- 완료 기준 1~10 mock 종단 검사 `python -m rby1_resfit.e2e all`을 `verify.sh`에 넣었다. 단위 149개와 종단 10/10 통과(`docs/merge/verify_result.md`).
+- 문서 00, 02~05, 07~10, 12, 13, quickstart, README, `docs/recording_keys.md`를 통합 기준으로 맞췄다.
+
+### 결정
+- ADR-034~043(사용자 확정: 작업 순서·프롬프트 ADR-035, cancel_control 정지 ADR-036, 감시 프로세스 ADR-037, 리셋 키 t ADR-038 등).
+
+### 다음 할 일
+- Gemini 교차검증(Step 6), 리셋 자세 값(safety.yaml reset) 확정, UPC에 git 설치 확인(단계 키), 12/15 파일럿 데이터로 QA·변환 확인.
