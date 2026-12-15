@@ -178,3 +178,9 @@ Recheck 뒤의 R-01 수정은 다시 recheck하지 않았다.
 | S-11 | P3 | 수정 | `unify_task`가 없는 열을 거부한다. `pilot_report` 8번은 전체 작업(`demo_type full`) 시연만 쓴다 |
 
 S-04, S-06, S-07, S-09, S-11 수정(이 절의 커밋)도 테스트하지 않았다. 다시 recheck하지 않았다.
+
+## 8. 전체 verify(사용자 허가, 2026-12-15, mock만)
+
+| 실행 | HEAD | 결과 | 원인·처리 |
+|---|---|---|---|
+| 1 | `fe21e2a` | 단위 191 OK(crossval_gemini 9개 파일 포함), e2e 9/10. 5번 실패 | K14(`a3cb4af`)가 `precompute_base_actions --safety`의 기본값을 레포 `safety.yaml`로 바꿨다. 레포 값은 아직 null이라 `Incomplete`로 멈춘다. 의도한 동작이다(실데이터는 승인된 gate로 사전계산). e2e 5번이 mock safety 파일을 넘기도록 고쳤다(`e2e.py` item5). K14는 당시 테스트하지 않았다 |

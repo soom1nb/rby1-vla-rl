@@ -441,7 +441,8 @@ def item5(work: Work, c: Checks) -> None:
     port = start_server(work)
     demos = work.root / "item5/demos"
     run([PY, "-m", "rby1_resfit.data.precompute_base_actions", "--root", work.art["dataset"], "--output", demos,
-         "--calibration", work.art["port"], "--checkpoint-id", CHECKPOINT, "--port", port])
+         "--calibration", work.art["port"], "--checkpoint-id", CHECKPOINT, "--port", port,
+         "--safety", work.mock_files()["safety.yaml"]])  # the repo safety.yaml is still unfilled
     manifest = json.loads((demos / "manifest.json").read_text())
     from .data.qa_episodes import task_prompts
 
