@@ -28,8 +28,9 @@ from lerobot_robot_rby1 import command_builders as cb
 from lerobot_robot_rby1.constants import LEFT_ARM_NAMES, RIGHT_ARM_NAMES
 
 from ..safety.checks import SystemFault
-from .recording_rby1 import CUTOFF, RecordingRby1  # noqa: F401 - CUTOFF kept for callers
+from .recording_rby1 import RecordingRby1
 
+CUTOFF = "joint_position_command.cutoff_frequency"
 
 
 def check_config(config: Any) -> None:
@@ -83,6 +84,15 @@ class HoldRby1(RecordingRby1):
             raise ValueError("Hold time must be positive")
         super().__init__(config)
         self.hold_time = float(hold_time)
+
+    def configure(self) -> None:
+        value = self._robot.get_parameter(CUTOFF)
+        try:
+            ok = float(value) == 5.0
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise RuntimeError(f"{CUTOFF} is {value!r}, expected 5. This program does not write robot parameters")
 
     def restart_ramp(self) -> None:
         """The next command starts the plugin's slow startup ramp again (teleop takeover)."""

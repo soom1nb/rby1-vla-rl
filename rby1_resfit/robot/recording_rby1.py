@@ -53,9 +53,6 @@ def sample_from_state(state: Any, obs_wall_time: float) -> StateSample:
     return StateSample(obs_wall_time, _to_epoch(getattr(state, "timestamp", float("nan"))), arrays)
 
 
-CUTOFF = "joint_position_command.cutoff_frequency"
-
-
 class RecordingRby1(Rby1):
     def __init__(self, config: Any) -> None:
         super().__init__(config)
@@ -63,16 +60,6 @@ class RecordingRby1(Rby1):
         self._resfit_last: StateSample | None = None
         self._resfit_obs_count = 0
         self._resfit_sent: tuple[int, dict] | None = None
-
-    def configure(self) -> None:
-        """Read-only: the plugin's configure() writes the 5 Hz cutoff to the robot DB. Check it instead."""
-        value = self._robot.get_parameter(CUTOFF)
-        try:
-            ok = float(value) == 5.0
-        except (TypeError, ValueError):
-            ok = False
-        if not ok:
-            raise RuntimeError(f"{CUTOFF} is {value!r}, expected 5. This program does not write robot parameters")
 
     def _send_command(self, command: dict) -> dict:
         return super().send_action(command)
