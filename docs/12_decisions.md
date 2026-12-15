@@ -310,6 +310,21 @@
 - git이 없으면 개발 PC에서 배포 전에 `python -m rby1_resfit.tools.deploy_stamp`로 `deploy_stamp.json`(커밋과 `rby1_resfit` 추적 파일의 sha256)을 만들어 함께 복사한다. `robot_run`은 파일을 다시 해시해 모두 같으면 커밋을, 바뀌었거나 새 `.py`가 있으면 `커밋+해시`를 단계 키로 쓴다. 둘 다 없으면 지금처럼 실행을 거부한다.
 - Claude 구현 선택(사용자가 원하면 뺀다): 커밋하지 않은 변경이 있으면 스탬프를 만들지 않는다. 배포 후 파일 변경을 해시로 잡는다.
 
+- 보충(Gemini 교차검증): 코드 버전 해시 범위를 `rby1_resfit`, `rby1-lerobot`, `third_party/lerobot/src`로 넓혔다(config yaml 제외. 설정은 단계 키의 `config` digest로 따로 묶는다).
+
+### ADR-046 Gemini 교차검증 반영(2026-12-15)
+- 2026-12-15 / 반영 / Claude(근거와 처리표: `docs/crossval/resolution.md`)
+- 공식 ResFiT와 다르게 한 것:
+  - 행동 정규화에 `[-1, 1]` clamp를 두지 않는다(`rl/learner.py` `_normalize_action`). 공식(`resfit_q_agent`)은 시뮬레이터 행동 범위에 맞춘 clamp다. 우리 정규화 범위는 성공 시연의 min/max여서, 범위 밖 명령에서 critic 입력이 뭉개지고 actor 기울기가 0이 된다. 관절 명령은 `clip_q`와 관절 한계로 이미 유계다.
+  - π0.5 chunk의 그리퍼 채널을 `[0, 1]`로 자른다(`executor/pi05_client.py` `ChunkPolicy`). 플러그인이 송신 전에 같은 범위로 자르므로(`lerobot_robot_rby1/gripper.py:181`, `rby1.py:807-810`) `a_base`가 실제 명령과 같아진다.
+- 실행 규칙:
+  - 전체 작업 모드는 운영자의 성공 판정이 게이트 실패보다 우선한다. 게이트가 켜지지 않은 채 성공해도 성공으로 기록한다(`full.csv`의 `residual_on_step`은 빈칸).
+  - 첫 명령 뒤 zero 검사 위반과 잘못된 residual은 F8 데이터가 아니라 무효(x)다. 명령을 보낸 뒤 전이를 남기기 전의 정지는 F8로 기록하되 전이는 없다.
+- Claude 구현 선택(사용자가 원하면 뺀다):
+  - safety.yaml 승인자의 자리표시자(mock, tbd, todo, placeholder, none, null, approver, `<…>`, `결정 필요`)를 거부하고, 승인일은 ISO 날짜만 받는다.
+  - 녹화 리셋 구간에서 누른 `q`는 이미 내린 판정을 유지한다.
+  - learner 교환의 ssh는 BatchMode, 접속 10 s 제한으로 돈다.
+
 ## 2. 미결 질문
 
 | # | 질문 | 담당 | 기한 | 관련 |
