@@ -148,7 +148,7 @@ class StartCheck:
 
     def __call__(self, obs):
         errors = deviation(obs, self.ref, self.model)
-        self.errors.append(errors.tolist())
+        self.errors.append([float(e) if np.isfinite(e) else None for e in errors])  # the log is strict JSON
         if not np.isfinite(errors).all() or np.any(errors > self.tolerances):
             raise Rejected(f"Manual reset outside tolerance [m,rad,rad,grip]: {errors}")
 

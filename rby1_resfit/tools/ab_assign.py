@@ -117,8 +117,6 @@ def _validate(row, *, full=False):
         step = row["residual_on_step"]
         if step and (row["policy"] != "residual" or not step.isdecimal() or int(step) >= int(row["steps"])):
             raise ValueError(f"Invalid zero-based residual start at trial {trial}")
-        if not step and row["policy"] == "residual" and row["align"] == "1":
-            raise ValueError(f"Missing residual start at trial {trial}")
 
 
 def _rate(count, n):

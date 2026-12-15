@@ -140,9 +140,12 @@ def export_full(run: Path, output: Path, annotations: dict, mock: bool = False) 
     `annotations` maps each attempt's video folder name to {"through": none|stage, "note": optional}.
     """
     rows = []
-    for record in records(run, "full"):
-        if record["mock"] != mock:
-            continue
+    chosen = [r for r in records(run, "full") if r["mock"] == mock]
+    setups = {(r.get("code"), r.get("safety")) for r in chosen}
+    actors = {r.get("actor_sha256") for r in chosen if r["mode"] != "base_only"}
+    if len(setups) > 1 or len(actors) > 1:
+        raise ValueError("Full-task records mix code, safety or residual checkpoints: use one --run per setup")
+    for record in chosen:
         name = Path(record["front_video"]).parent.name if record.get("front_video") else record["name"]
         row = dict.fromkeys(ab.FULL, "")
         row.update(

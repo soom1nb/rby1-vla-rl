@@ -98,7 +98,7 @@ python -m rby1_resfit.tools.ab_assign score results/eval
 
 ### 5-4. 전체 작업
 
-`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, head_grasp, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다.
+`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, head_grasp, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다. 게이트가 켜지지 않은 residual 시도는 빈칸으로 두고 그대로 집계한다. 한 `--run`의 `full` 기록은 코드, safety, residual 체크포인트가 하나여야 한다(섞이면 `export_full`이 거부한다).
 
 동기 실행기의 전체 작업 실행(`robot_run full`)은 판정자의 단계 검토(`review.json`, 키는 영상 폴더 이름, 값의 `through`는 `none` 또는 마지막 완료 단계)와 합쳐 `full.csv`를 만든다. F0/F1 판정과 검토가 어긋나면 거부한다.
 
