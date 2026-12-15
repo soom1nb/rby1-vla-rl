@@ -31,7 +31,7 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -509,6 +509,8 @@ def check_actor(ctx: Context, path: Path, *, zero: bool = False):
     pi05, calibration = data["setup"]
     if calibration != ctx.port.id or bool(data["synthetic"]) != ctx.mock or pi05 != ctx.key["pi05"]:
         raise SystemExit(f"[run] {path.name}: 보정, π0.5 체크포인트 또는 mock 여부가 이 실행과 다르다")
+    if data.get("alignment_rule") != asdict(ctx.safety.rule):
+        raise SystemExit(f"[run] {path.name}: 시연 경계 규칙(manifest alignment_rule)이 safety.yaml gate와 다르다")
     if zero:
         import torch
 
@@ -877,7 +879,7 @@ def mock_setup(output: Path) -> dict:
         ep.save(demos / f"demo_{i:06d}.npz")
         items.append({"id": f"demo_{i:06d}", "transitions": len(ep)})
     manifest = {"checkpoint_id": MockPi05.checkpoint_id, "calibration_id": port.id, "task": MOCK_PROMPT,
-                "prefix": 20, "episodes": items, "rotation_axes": []}
+                "prefix": 20, "episodes": items, "rotation_axes": [], "alignment_rule": asdict(s.rule)}
     (demos / "manifest.json").write_text(json.dumps(manifest, indent=2))
     (output / "learner/online").mkdir(parents=True)
     torch.set_num_threads(1)

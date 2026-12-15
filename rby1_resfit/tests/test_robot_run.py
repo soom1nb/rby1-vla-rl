@@ -170,6 +170,13 @@ class RobotRunTests(unittest.TestCase):
         self.mock("eval", "run", "--learner", learner, "--attempts", 1)
         self.assertEqual(json.loads((learner / "eval_scores.json").read_text()), {})  # mock never ranks snapshots
 
+    def test_actor_must_carry_the_safety_alignment_rule(self):
+        f = self.files
+        other = write_safety(self.root, **{"gate.near_m": 0.04})
+        with self.assertRaisesRegex(SystemExit, "alignment_rule"):
+            run_main("zero", "--mock", "--run", self.root / "rulerun", "--calibration", f["port.npz"],
+                     "--safety", other, "--init", f["init.pt"])
+
     def test_full_task_turns_the_residual_on_after_the_regrasp(self):
         self.mock("full", "fullrun", "--attempts", 1, "--mock-steps", 25, "--checkpoint", self.files["init.pt"])
         (record,) = lines(self.root / "fullrun/cycle_log.jsonl")

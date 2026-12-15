@@ -178,6 +178,16 @@ class TestFilter(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 validate_episode(dict(episodes[0], **change))
 
+    def test_key_logs_of_every_recorder_version_pass(self):
+        # 12/15 data may come from either wrapper: older keys a/u/f/e/n (note), newer arrows, n and r.
+        episodes = select_episodes(self.raw)
+        older = [{"key": k, "wall_time": 0.0, "frame": 0} for k in "aufen1"]
+        newer = [{"key": k, "wall_time": 0.0, "frame": 0} for k in ("a", "right", "n", "left", "r", "1")]
+        for keys in (older, newer):
+            validate_episode(dict(episodes[0], keys=keys, note=""))
+        with self.assertRaises(ValueError):
+            validate_episode(dict(episodes[0], keys=newer + [{"key": "q"}]))
+
     def test_corrupt_or_swapped_telemetry(self):
         first = self.sidecar / "torque/episode_000001.npz"
         last = self.sidecar / "torque/episode_000003.npz"

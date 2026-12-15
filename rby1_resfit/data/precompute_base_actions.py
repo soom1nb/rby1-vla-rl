@@ -3,18 +3,21 @@
 import argparse
 import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
 from ..executor.kinematics import ModelM, Port
 from ..executor.pi05_client import CAMERAS, PREFIX, ChunkPolicy, Pi05, wrist
-from ..executor.stage_detector import StageDetector
+from ..executor.stage_detector import Rule, StageDetector
 from ..rl.replay import Episode
 from .qa_episodes import JOINTS, select_episodes, validate_episode
 
+RL_CONFIG = Path(__file__).resolve().parents[1] / "configs/rl.yaml"
 
-def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
+def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id, rotation_axes=(), rule=None):
+    """Alg1 L1 (demo buffer): frozen π0.5 a_base on the online k=20 schedule. Full demos need the regrasp first."""
     validate_episode(meta)
     for key in ("observation.state", "action"):
         if dataset.meta.features[key]["names"] != JOINTS:
@@ -24,7 +27,7 @@ def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
         raise ValueError("Dataset, sidecar and q26 must agree")
     policy = ChunkPolicy(infer, meta["task"])
     start = meta["align_start_frame"]
-    gate = StageDetector()
+    gate = StageDetector(rule or Rule(), require_regrasp=meta["demo_type"] == "full")
     boundary = None
     records, commands, errors = [], [], []
     for i in range(n):
@@ -40,7 +43,7 @@ def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
             continue
         images = {k: frame[f"observation.images.{k}"] for k in CAMERAS}
         base = policy.action(state, images) if i < n - 1 else records[-1][1].copy()
-        pose, inverse, R = model.features(q[i], base, port)
+        pose, inverse, R = model.features(q[i], base, port, rotation_axes)
         records.append((state, base, wrist(images), pose, inverse, R))
         if i < n - 1:
             action = np.asarray(frame["action"], dtype=np.float32)
@@ -72,7 +75,7 @@ def convert_episode(dataset, meta, q, model, port, infer, checkpoint_id):
     return ep, boundary, np.stack(errors)
 
 
-def build(root, output, port, infer, checkpoint_id, *, meta_dir=None):
+def build(root, output, port, infer, checkpoint_id, *, meta_dir=None, rotation_axes=(), rule=None):
     os.environ["HF_HUB_OFFLINE"] = os.environ["HF_DATASETS_OFFLINE"] = "1"
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
@@ -93,9 +96,13 @@ def build(root, output, port, infer, checkpoint_id, *, meta_dir=None):
         i = meta["episode_index"]
         ds = LeRobotDataset(meta["repo_id"], root=root, episodes=[i])
         with np.load(sidecars / meta["torque_file"], allow_pickle=False) as data:
-            ep, boundary, err = convert_episode(ds, meta, data["position"], model, port, infer, checkpoint_id)
+            ep, boundary, err = convert_episode(
+                ds, meta, data["position"], model, port, infer, checkpoint_id, rotation_axes, rule
+            )
         start = meta["align_start_frame"]
-        mismatch = boundary is None or abs(boundary - start) > 15
+        if boundary is None or boundary >= meta["num_frames"] - 1:
+            raise ValueError(f"Episode {i}: no usable automatic alignment after the required handover")
+        mismatch = abs(boundary - start) > 15
         if mismatch and not meta.get("note", "").strip():
             raise ValueError(
                 f"Episode {i}: review alignment mismatch (key={start}, rule={boundary}) and add note"
@@ -116,6 +123,8 @@ def build(root, output, port, infer, checkpoint_id, *, meta_dir=None):
         "checkpoint_id": checkpoint_id,
         "calibration_id": port.id,
         "prefix": PREFIX,
+        "alignment_rule": asdict(rule or Rule()),
+        "rotation_axes": list(rotation_axes),
         "task": selected[0]["task"],
         "episodes": records,
         "suggested_scale_m": scale.tolist(),
@@ -135,11 +144,23 @@ def main():
     p.add_argument("--checkpoint-id", required=True)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=5555)
+    p.add_argument("--rl-config", type=Path, default=RL_CONFIG, help="rotation_axes must match the learner")
+    p.add_argument("--safety", type=Path, help="safety.yaml: its gate thresholds (default: Rule())")
     args = p.parse_args()
+    import yaml
+
+    axes = tuple(yaml.safe_load(args.rl_config.read_text())["learner"].get("rotation_axes", ()))
+    rule = None
+    if args.safety:
+        from ..safety.config import load_safety
+
+        rule = load_safety(args.safety).rule
     port = Port.load(args.calibration)
     infer = Pi05(args.host, args.port, checkpoint_id=args.checkpoint_id)
     infer.ping()
-    manifest = build(args.root, args.output, port, infer, args.checkpoint_id, meta_dir=args.meta_dir)
+    manifest = build(
+        args.root, args.output, port, infer, args.checkpoint_id, meta_dir=args.meta_dir, rotation_axes=axes, rule=rule
+    )
     print(f"Saved {len(manifest['episodes'])} demos. Suggested XYZ scale (m) {manifest['suggested_scale_m']}")
 
 
