@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import date
 from math import isfinite
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from .checks import Limits
 DEFAULT = Path(__file__).resolve().parents[1] / "configs/safety.yaml"
 UNAPPROVED = ("approved_by", "approved_date")
 MOCK_APPROVER = "mock"
+PLACEHOLDERS = (MOCK_APPROVER, "tbd", "todo", "placeholder", "none", "null", "approver")
 
 
 class Incomplete(ValueError):
@@ -76,10 +78,11 @@ class Safety:
 
     @property
     def approved(self) -> bool:
-        return bool(self.approved_by and str(self.approved_by).strip() and self.approved_date)
+        return isinstance(self.approved_by, str) and bool(self.approved_by.strip()) and _iso(self.approved_date)
 
     def require_approval(self) -> None:
-        if not self.approved or str(self.approved_by).strip() == MOCK_APPROVER:
+        name = str(self.approved_by).strip().lower()
+        if not self.approved or name in PLACEHOLDERS or "<" in name or "결정 필요" in name:
             raise Incomplete(list(UNAPPROVED))
 
     def check_learner(self, config) -> None:
@@ -93,6 +96,14 @@ class Safety:
         )
         if not same:
             raise ValueError("Learner residual limits differ from safety.yaml residual (approval required)")
+
+
+def _iso(value) -> bool:
+    try:
+        date.fromisoformat(str(value).strip())
+    except ValueError:
+        return False
+    return True
 
 
 def _missing(node, prefix="") -> list[str]:
@@ -153,7 +164,7 @@ def load_safety(path: Path | str = DEFAULT) -> Safety:
         _number(lim["over_insertion_m"], "over_insertion_m"),
     )
     empty = gate["empty"]
-    if empty == "off":
+    if empty is False or empty == "off":  # YAML 1.1 reads a bare off as false
         empty = None
     elif empty is not None:
         empty = _number(empty, "gate.empty")
@@ -172,6 +183,8 @@ def load_safety(path: Path | str = DEFAULT) -> Safety:
     axes = res["rotation_axes"]
     if not isinstance(axes, list) or not isinstance(res["rotation_scale_rad"], list):
         raise ValueError("residual.rotation_axes and rotation_scale_rad must be lists ([] = off)")
+    if any(type(a) is not int or a not in (0, 1, 2) for a in axes) or len(set(axes)) != len(axes):
+        raise ValueError("residual.rotation_axes must list distinct axes from 0, 1, 2")
     residual = Residual(
         tuple(_vector(res["action_scale_m"], 3, "action_scale_m").tolist()),
         _number(res["clip_q_rad"], "clip_q_rad"),
