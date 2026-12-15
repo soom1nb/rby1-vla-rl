@@ -1,7 +1,10 @@
 """Edit one episode's stage JSON after recording (last episode marks, QA fixes).
 
 python -m rby1_resfit.data.edit_stage_meta --meta-dir DIR --episode N
-    [--success true|false] [--note TEXT] [--align-start-frame F]
+    [--success true|false] [--note TEXT] [--align-start-frame F] [--task-order final|legacy]
+
+--task-order records which hand order an episode recorded with a legacy prompt
+followed. QA unifies the prompt of final-order episodes and excludes the rest (ADR-044).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ def main() -> None:
     result.add_argument("--outcome", choices=["success", "failure", "unreviewed", "timeout", "aborted"])
     ap.add_argument("--note")
     ap.add_argument("--align-start-frame", type=int)
+    ap.add_argument("--task-order", choices=["final", "legacy"])
     args = ap.parse_args()
     path = args.meta_dir / "episodes" / f"episode_{args.episode:06d}.json"
     meta = json.loads(path.read_text())
@@ -29,6 +33,8 @@ def main() -> None:
         raise SystemExit("episode_index mismatch")
     if args.note is not None:
         meta["note"] = args.note
+    if args.task_order is not None:
+        meta["task_order"] = args.task_order
     if args.align_start_frame is not None:
         if not 0 <= args.align_start_frame < meta["num_frames"] - 1:
             raise SystemExit("align_start_frame requires a following observation")
@@ -53,7 +59,7 @@ def main() -> None:
     print(
         json.dumps(
             {
-                k: meta[k]
+                k: meta.get(k)
                 for k in (
                     "episode_index",
                     "align_start_frame",
@@ -61,6 +67,7 @@ def main() -> None:
                     "outcome",
                     "success",
                     "note",
+                    "task_order",
                 )
             },
             ensure_ascii=False,

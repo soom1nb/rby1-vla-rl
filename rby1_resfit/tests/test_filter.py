@@ -23,6 +23,7 @@ from rby1_resfit.data.qa_episodes import (
     select_episodes,
     validate_episode,
 )
+from rby1_resfit.data import edit_stage_meta
 from rby1_resfit.data.stage_recorder import STATE_FIELDS
 from third_party.lerobot_conversion.convert_v3_to_v2 import convert_dataset
 
@@ -30,6 +31,13 @@ TASK, LEGACY = task_prompts()
 OLD_TASK = "pick up the connector, hand it over to the other hand, and insert it into the port"
 PILOT = "local/rby1_connector_pilot"
 PRODUCTION = "local/rby1_connector_insertion"
+
+
+def set_task_order(raw: Path, episode: int, order: str) -> None:
+    meta = raw.with_name(raw.name + "_resfit_meta")
+    argv = ["edit_stage_meta", "--meta-dir", str(meta), "--episode", str(episode), "--task-order", order]
+    with patch("sys.argv", argv), patch("builtins.print"):
+        edit_stage_meta.main()
 
 
 def make_source(root: Path, n: int = 5, task: str = TASK) -> Path:
@@ -261,6 +269,8 @@ class TestFilter(unittest.TestCase):
         self.assertNotEqual(OLD_TASK, TASK)
         raw = self.home / "legacy"
         make_source(raw, task=OLD_TASK)
+        for i in (1, 3):
+            set_task_order(raw, i, "final")
         review = review_episodes(raw)
         self.assertEqual([m["episode_index"] for m in review.approved], [1, 3])
         self.assertEqual({(m["task"], m["recorded_task"]) for m in review.approved}, {(TASK, OLD_TASK)})
@@ -273,6 +283,27 @@ class TestFilter(unittest.TestCase):
         self.assertEqual({tuple(e["tasks"]) for e in episodes}, {(TASK,)})
         manifest = json.loads((out / "meta/resfit_selection.json").read_text())
         self.assertEqual(manifest["recorded_tasks"], {OLD_TASK: 2})
+        self.assertEqual(manifest["episodes"]["1"]["prompt"], "unified to task_prompt")
+
+    def test_legacy_prompt_needs_the_recorded_order(self):
+        raw = self.home / "mixed"
+        make_source(raw, task=OLD_TASK)
+        undeclared = review_episodes(raw)
+        self.assertEqual(undeclared.approved, [])
+        self.assertIn("--task-order", undeclared.excluded[1])
+        set_task_order(raw, 1, "final")
+        set_task_order(raw, 3, "legacy")
+        review = review_episodes(raw)
+        self.assertEqual([m["episode_index"] for m in review.approved], [1])
+        self.assertIn("old task order", review.excluded[3])
+        report = review.summary()["episodes"]
+        self.assertEqual(
+            (report[1]["status"], report[1]["task_order"], report[1]["prompt"]),
+            ("accepted", "final", "unified to task_prompt"),
+        )
+        self.assertEqual((report[3]["status"], report[3]["task_order"]), ("excluded", "legacy"))
+        self.assertEqual(set(report), {0, 1, 2, 3})
+        self.assertTrue(all("reason" in report[i] for i in (0, 2, 3)))
 
     def test_unknown_prompt_is_excluded(self):
         raw = self.home / "unknown"

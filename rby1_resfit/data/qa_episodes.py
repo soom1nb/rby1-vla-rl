@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -66,6 +66,7 @@ class Review:
     records: list[dict]
     approved: list[dict]
     excluded: dict[int, str]
+    episodes: dict[int, dict] = field(default_factory=dict)
 
     def summary(self) -> dict:
         return {
@@ -76,6 +77,7 @@ class Review:
             "excluded": self.excluded,
             "task": self.approved[0]["task"] if self.approved else None,
             "recorded_tasks": dict(Counter(m["recorded_task"] for m in self.approved)),
+            "episodes": self.episodes,
         }
 
 
@@ -150,8 +152,11 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
     final, legacy = task_prompts()
     for rec in records:
         i = rec["episode_index"]
+        entry = review.episodes[i] = {"status": "excluded"}
         try:
             meta = json.loads((folder / f"episodes/episode_{i:06d}.json").read_text())
+            if isinstance(meta, dict):
+                entry.update(recorded_task=meta.get("task"), task_order=meta.get("task_order"))
             validate_episode(meta)
             torque_file = f"torque/episode_{i:06d}.npz"
             if (
@@ -163,6 +168,10 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 raise ValueError("v3/sidecar mismatch")
             if meta.get("task") != final and meta.get("task") not in legacy:
                 raise ValueError("task prompt is neither task_prompt nor a listed legacy prompt")
+            if meta["task"] != final and meta.get("task_order") != "final":
+                if meta.get("task_order") == "legacy":
+                    raise ValueError("recorded in the old task order (ADR-044)")
+                raise ValueError("legacy prompt: set task_order with edit_stage_meta --task-order final|legacy")
             frames = read_frames(root, rec)
             with np.load(folder / torque_file, allow_pickle=False) as z:
                 validate_samples(meta, z)
@@ -172,8 +181,9 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 if not np.allclose(z["position"][:, arms], state[:, :14], rtol=0, atol=1e-6):
                     raise ValueError("recorded arm positions do not match sidecar")
             review.approved.append(dict(meta, task=final, recorded_task=meta["task"]))
+            entry.update(status="accepted", prompt="final" if meta["task"] == final else "unified to task_prompt")
         except (OSError, ValueError, KeyError, TypeError, BadZipFile, EOFError) as exc:
-            review.excluded[i] = str(exc)
+            review.excluded[i] = entry["reason"] = str(exc)
     return review
 
 
