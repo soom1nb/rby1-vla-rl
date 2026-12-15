@@ -209,6 +209,8 @@ def ingest(trainer, path, index, previous, *, numbered=False):
 def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="cpu"):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
+    if partial := sorted(output.parent.glob(f"{output.stem}.ep*.pt")):
+        raise FileExistsError(f"{partial[0]}: choose a new --output")  # checked before hours of training
     trainer, demo_hash, previous = prepare(demos, online, resume=resume, config=config, seed=seed, device=device)
     files = sorted(online.glob("*.npz"))
     if len(files) < len(previous):

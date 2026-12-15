@@ -25,6 +25,8 @@ class TransferError(OSError):
 
 
 RETRYABLE = (subprocess.CalledProcessError, OSError, json.JSONDecodeError)
+# Fail instead of hanging on a password prompt or an unreachable host; rsync --timeout covers only I/O.
+SSH = "ssh -o BatchMode=yes -o ConnectTimeout=10"
 
 
 class Exchange:
@@ -45,6 +47,7 @@ class Exchange:
                 [
                     "rsync",
                     "-a",
+                    f"--rsh={SSH}",
                     "--ignore-times",
                     "--timeout=10",
                     "--",
@@ -72,6 +75,7 @@ class Exchange:
                 [
                     "rsync",
                     "-a",
+                    f"--rsh={SSH}",
                     "--ignore-times",
                     "--timeout=10",
                     "--",
@@ -94,6 +98,7 @@ class Exchange:
                 [
                     "rsync",
                     "-a",
+                    f"--rsh={SSH}",
                     "--ignore-existing",
                     "--timeout=10",
                     "--include=*.npz",
@@ -179,6 +184,8 @@ class Exchange:
             try:
                 meta, path = self.latest()
             except RETRYABLE as exc:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("Learner snapshot unavailable") from exc
                 say(f"[exchange] learner 스냅숏을 받지 못했다({type(exc).__name__}: {exc}). {retry:g} s 뒤 다시 시도")
                 time.sleep(retry)
                 continue
@@ -219,6 +226,8 @@ class Exchange:
                 try:
                     self.sync(online, "online")
                 except RETRYABLE as exc:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError("Online episodes not sent") from exc
                     say(f"[exchange] 온라인 에피소드를 보내지 못했다({type(exc).__name__}). {retry:g} s 뒤 다시 시도")
                     time.sleep(retry)
                     continue
