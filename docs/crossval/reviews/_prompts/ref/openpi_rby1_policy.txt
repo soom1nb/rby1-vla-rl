@@ -1,0 +1,75 @@
+# 원본: rby1-openpi/src/openpi/policies/rby1_policy.py 줄 1-74 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+   1| import dataclasses
+   2| 
+   3| import einops
+   4| import numpy as np
+   5| 
+   6| from openpi import transforms
+   7| 
+   8| ACTION_DIM = 16
+   9| 
+  10| 
+  11| def make_rby1_example() -> dict:
+  12|     return {
+  13|         "observation/front_image": np.random.randint(256, size=(224, 224, 3), dtype=np.uint8),
+  14|         "observation/left_image": np.random.randint(256, size=(224, 224, 3), dtype=np.uint8),
+  15|         "observation/right_image": np.random.randint(256, size=(224, 224, 3), dtype=np.uint8),
+  16|         "observation/state": np.random.rand(ACTION_DIM).astype(np.float32),
+  17|         "prompt": "do something",
+  18|     }
+  19| 
+  20| 
+  21| def _parse_image(image) -> np.ndarray:
+  22|     image = np.asarray(image)
+  23|     if np.issubdtype(image.dtype, np.floating):
+  24|         image = (255 * image).astype(np.uint8)
+  25|     if image.shape[0] == 3:
+  26|         image = einops.rearrange(image, "c h w -> h w c")
+  27|     return image
+  28| 
+  29| 
+  30| @dataclasses.dataclass(frozen=True)
+  31| class RBY1Inputs(transforms.DataTransformFn):
+  32|     """Inputs for the RBY1 policy.
+  33| 
+  34|     Expected action/state layout:
+  35|     - dims 0:7: right arm joints
+  36|     - dims 7:14: left arm joints
+  37|     - dim 14: right gripper
+  38|     - dim 15: left gripper
+  39|     """
+  40| 
+  41|     def __call__(self, data: dict) -> dict:
+  42|         base_image = _parse_image(data["observation/front_image"])
+  43|         right_image = _parse_image(data["observation/right_image"])
+  44|         left_image = _parse_image(data["observation/left_image"])
+  45| 
+  46|         inputs = {
+  47|             "state": data["observation/state"],
+  48|             "image": {
+  49|                 "base_0_rgb": base_image,
+  50|                 "left_wrist_0_rgb": left_image,
+  51|                 "right_wrist_0_rgb": right_image,
+  52|             },
+  53|             "image_mask": {
+  54|                 "base_0_rgb": np.True_,
+  55|                 "left_wrist_0_rgb": np.True_,
+  56|                 "right_wrist_0_rgb": np.True_,
+  57|             },
+  58|         }
+  59| 
+  60|         if "actions" in data:
+  61|             inputs["actions"] = data["actions"]
+  62| 
+  63|         if "prompt" in data:
+  64|             inputs["prompt"] = data["prompt"]
+  65| 
+  66|         return inputs
+  67| 
+  68| 
+  69| @dataclasses.dataclass(frozen=True)
+  70| class RBY1Outputs(transforms.DataTransformFn):
+  71|     """Outputs for the RBY1 policy."""
+  72| 
+  73|     def __call__(self, data: dict) -> dict:
+  74|         return {"actions": np.asarray(data["actions"][:, :ACTION_DIM])}

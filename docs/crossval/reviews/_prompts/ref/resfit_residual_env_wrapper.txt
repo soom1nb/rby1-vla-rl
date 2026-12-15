@@ -1,0 +1,206 @@
+# 원본: third_party/residual-offpolicy-rl/resfit/rl_finetuning/wrappers/residual_env_wrapper.py 줄 1-205 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+   1| # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.  
+   2| 
+   3| # SPDX-License-Identifier: CC-BY-NC-4.0
+   4| 
+   5| """
+   6| Environment wrapper that includes a base policy, enabling residual RL training
+   7| to be done in a standard way without explicit base policy handling in the training loop.
+   8| 
+   9| This wrapper assumes:
+  10| - The environment is already vectorized (batched)
+  11| - All inputs/outputs are torch tensors
+  12| - The environment comes from create_vectorized_env
+  13| """
+  14| 
+  15| import gymnasium as gym
+  16| import numpy as np
+  17| import torch
+  18| 
+  19| from resfit.dexmg.environments.dexmg import VectorizedEnvWrapper
+  20| from resfit.lerobot.policies.act.modeling_act import ACTPolicy
+  21| 
+  22| 
+  23| class BasePolicyVecEnvWrapper:
+  24|     """
+  25|     Wraps a vectorized environment with a base policy to enable standard RL training of residual policies.
+  26| 
+  27|     This wrapper:
+  28|     1. Takes raw observations from the vectorized environment
+  29|     2. Passes them through the base policy to get base actions
+  30|     3. Augments observations with base actions for the residual policy
+  31|     4. Combines base + residual actions before stepping the environment
+  32|     5. Returns augmented observations that include base actions
+  33| 
+  34|     Assumes the environment is already vectorized and works with torch tensors.
+  35|     """
+  36| 
+  37|     def __init__(
+  38|         self,
+  39|         vec_env: VectorizedEnvWrapper,
+  40|         base_policy: ACTPolicy,
+  41|         action_scaler,
+  42|         state_standardizer,
+  43|     ):
+  44|         """
+  45|         Args:
+  46|             vec_env: Vectorized environment from create_vectorized_env
+  47|             base_policy: Base policy (e.g., ACTPolicy) to augment with residual actions
+  48|             action_scaler: ActionScaler object for scaling/unscaling actions (REQUIRED)
+  49|             state_standardizer: StateStandardizer object for standardizing states (REQUIRED)
+  50|         """
+  51|         assert action_scaler is not None, "action_scaler is required for consistent normalization"
+  52|         assert state_standardizer is not None, "state_standardizer is required for consistent normalization"
+  53| 
+  54|         self.vec_env = vec_env
+  55|         self.base_policy = base_policy
+  56|         self.action_scaler = action_scaler
+  57|         self.state_standardizer = state_standardizer
+  58| 
+  59|         # Get action dimension from the environment
+  60|         self.action_dim = vec_env.action_space.shape[-1]
+  61| 
+  62|         # Store image keys from base policy config
+  63|         self.image_keys = list(base_policy.config.image_features.keys())
+  64| 
+  65|         # Create modified observation space that includes base actions
+  66|         self._setup_observation_space()
+  67| 
+  68|     def _setup_observation_space(self):
+  69|         """Setup observation space to include base actions in the state."""
+  70| 
+  71|         # Get original observation space
+  72|         orig_obs_space = self.vec_env.observation_space
+  73| 
+  74|         # Copy the action space
+  75|         self.action_space = self.vec_env.action_space
+  76| 
+  77|         # Create new observation space with augmented state
+  78|         obs_spaces = {}
+  79|         for key, space in orig_obs_space.spaces.items():
+  80|             if key == "observation.state":
+  81|                 # Augment state dimension with base actions
+  82|                 orig_shape = list(space.shape)
+  83|                 new_shape = orig_shape.copy()
+  84|                 # new_shape[-1] += self.action_dim  # Not anymore
+  85|                 obs_spaces[key] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=tuple(new_shape), dtype=space.dtype)
+  86|             else:
+  87|                 # Keep other observations unchanged
+  88|                 obs_spaces[key] = space
+  89| 
+  90|         self.observation_space = gym.spaces.Dict(obs_spaces)
+  91| 
+  92|     def reset(self, **kwargs) -> tuple[dict[str, torch.Tensor], dict]:
+  93|         """Reset environment and base policy."""
+  94|         # Reset the underlying vectorized environment
+  95|         raw_obs, info = self.vec_env.reset(**kwargs)
+  96| 
+  97|         # Reset base policy
+  98|         self.base_policy.reset()
+  99| 
+ 100|         # Get base action from the base policy
+ 101|         with torch.no_grad():
+ 102|             base_action = self.base_policy.select_action(raw_obs)
+ 103| 
+ 104|         base_naction = self.action_scaler.scale(base_action)
+ 105| 
+ 106|         # Augment observations with base action and apply state standardization
+ 107|         augmented_obs = self._augment_obs(raw_obs, base_naction)
+ 108| 
+ 109|         # Store for later use in step
+ 110|         self._last_base_naction = base_naction
+ 111| 
+ 112|         return augmented_obs, info
+ 113| 
+ 114|     def step(
+ 115|         self, residual_naction: torch.Tensor
+ 116|     ) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor, torch.Tensor, dict]:
+ 117|         """
+ 118|         Step the environment with residual action.
+ 119| 
+ 120|         Args:
+ 121|             residual_action: The residual action from the residual policy
+ 122| 
+ 123|         Returns:
+ 124|             augmented_obs: Observations augmented with base actions
+ 125|             reward: Reward tensor
+ 126|             terminated: Terminated tensor
+ 127|             truncated: Truncated tensor
+ 128|             info: Info dict
+ 129|         """
+ 130|         # Combine base and residual actions
+ 131|         # Residual action is already scaled inside the Actor class
+ 132|         # To ensure that we can use the same exploration for all dimensions,
+ 133|         # we use the normalized actions as the action space
+ 134|         # The normalized base action is stored as [-1, 1] in the replay buffer
+ 135|         # and the residual action is predicted as action_scale * [-1, 1]
+ 136|         combined_naction = self._last_base_naction + residual_naction
+ 137| 
+ 138|         # Unscale back to original action space for environment execution
+ 139|         env_action = self.action_scaler.unscale(combined_naction)
+ 140| 
+ 141|         # Step the underlying vectorized environment
+ 142|         raw_obs, reward, terminated, truncated, info = self.vec_env.step(env_action)
+ 143| 
+ 144|         # Store the scaled action for replay buffer (already computed above)
+ 145|         info["scaled_action"] = combined_naction
+ 146| 
+ 147|         # Get next base action from the base policy
+ 148|         with torch.no_grad():
+ 149|             base_action = self.base_policy.select_action(raw_obs)
+ 150| 
+ 151|         base_naction = self.action_scaler.scale(base_action)
+ 152| 
+ 153|         # Handle policy reset for terminated environments
+ 154|         if terminated.any():
+ 155|             reset_ids = torch.where(terminated)[0]
+ 156|             self.base_policy.reset(env_ids=reset_ids)
+ 157| 
+ 158|         # Augment observations with base action and apply state standardization
+ 159|         augmented_obs = self._augment_obs(raw_obs, base_naction)
+ 160| 
+ 161|         # Handle final_obs in info dict to ensure consistent shapes
+ 162|         if "final_obs" in info:
+ 163|             info = self._process_final_obs_in_info(info, combined_naction.device)
+ 164| 
+ 165|         # Store for next step
+ 166|         self._last_base_naction = base_naction
+ 167| 
+ 168|         return augmented_obs, reward, terminated, truncated, info
+ 169| 
+ 170|     def _augment_obs(self, raw_obs: dict[str, torch.Tensor], base_naction: torch.Tensor) -> dict[str, torch.Tensor]:
+ 171|         """Augment observations with base actions."""
+ 172| 
+ 173|         # New way to do this is to just add the base action to the state under its own key
+ 174|         augmented_obs = raw_obs.copy()
+ 175|         augmented_obs["observation.base_action"] = base_naction
+ 176|         augmented_obs["observation.state"] = self.state_standardizer.standardize(augmented_obs["observation.state"])
+ 177| 
+ 178|         return augmented_obs
+ 179| 
+ 180|     def _process_final_obs_in_info(self, info: dict, device: torch.device) -> dict:
+ 181|         """Pad final_obs state with zeros to match augmented observation format."""
+ 182|         if "final_obs" not in info or info["final_obs"] is None:
+ 183|             return info
+ 184| 
+ 185|         for final_obs_dict in info["final_obs"]:
+ 186|             if final_obs_dict is not None and "observation.state" in final_obs_dict:
+ 187|                 # Pad with zeros (no action taken at terminal state)
+ 188|                 final_obs_dict["observation.base_action"] = torch.zeros(
+ 189|                     self.action_dim, device=device, dtype=torch.float32
+ 190|                 )
+ 191| 
+ 192|         return info
+ 193| 
+ 194|     def render(self):
+ 195|         """Pass through to underlying environment."""
+ 196|         return self.vec_env.render()
+ 197| 
+ 198|     def close(self):
+ 199|         """Close the environment."""
+ 200|         return self.vec_env.close()
+ 201| 
+ 202|     # Pass through any other attributes/methods to the underlying environment
+ 203|     def __getattr__(self, name: str):
+ 204|         """Delegate unknown attributes to the underlying vectorized environment."""
+ 205|         return getattr(self.vec_env, name)

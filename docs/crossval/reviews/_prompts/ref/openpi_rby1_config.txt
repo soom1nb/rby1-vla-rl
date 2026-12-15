@@ -1,0 +1,146 @@
+# 원본: rby1-openpi/src/openpi/training/config.py 줄 225-281, 603-617, 650-720 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+ 225|             model_transforms=self.model_transforms(model_config),
+ 226|         )
+ 227| 
+ 228| 
+ 229| # RBY1
+ 230| @dataclasses.dataclass(frozen=True)
+ 231| class LeRobotRBY1DataConfig(DataConfigFactory):
+ 232|     # If true, will convert joint dimensions to deltas with respect to the current state before passing to the model.
+ 233|     # Gripper dimensions will remain in absolute values.
+ 234|     use_delta_joint_actions: bool = True
+ 235|     # If provided, will be injected into the input data if the "prompt" key is not present.
+ 236|     default_prompt: str | None = None
+ 237| 
+ 238|     # Repack transforms.
+ 239|     repack_transforms: tyro.conf.Suppress[_transforms.Group] = dataclasses.field(
+ 240|         default=_transforms.Group(
+ 241|             inputs=[
+ 242|                 _transforms.RepackTransform(
+ 243|                     {
+ 244|                         "observation/front_image": "observation.images.front",
+ 245|                         "observation/left_image": "observation.images.left",
+ 246|                         "observation/right_image": "observation.images.right",
+ 247|                         "observation/state": "observation.state",
+ 248|                         "actions": "action",
+ 249|                         "prompt": "prompt",
+ 250|                     }
+ 251|                 )
+ 252|             ]
+ 253|         )
+ 254|     )
+ 255|     # Action keys that will be used to read the action sequence from the dataset.
+ 256|     action_sequence_keys: Sequence[str] = ("action",)
+ 257| 
+ 258|     @override
+ 259|     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+ 260|         data_transforms = _transforms.Group(
+ 261|             inputs=[rby1_policy.RBY1Inputs()],
+ 262|             outputs=[rby1_policy.RBY1Outputs()],
+ 263|         )
+ 264|         if self.use_delta_joint_actions:
+ 265|             delta_action_mask = _transforms.make_bool_mask(14, -2)
+ 266|             data_transforms = data_transforms.push(
+ 267|                 inputs=[_transforms.DeltaActions(delta_action_mask)],
+ 268|                 outputs=[_transforms.AbsoluteActions(delta_action_mask)],
+ 269|             )
+ 270| 
+ 271|         model_transforms = ModelTransformFactory(default_prompt=self.default_prompt)(model_config)
+ 272| 
+ 273|         return dataclasses.replace(
+ 274|             self.create_base_config(assets_dirs, model_config),
+ 275|             repack_transforms=self.repack_transforms,
+ 276|             data_transforms=data_transforms,
+ 277|             model_transforms=model_transforms,
+ 278|             action_sequence_keys=self.action_sequence_keys,
+ 279|         )
+ 280| 
+ 281| 
+....| (생략)
+ 603|     @property
+ 604|     def trainable_filter(self) -> nnx.filterlib.Filter:
+ 605|         """Get the filter for the trainable parameters."""
+ 606|         return nnx.All(nnx.Param, nnx.Not(self.freeze_filter))
+ 607| 
+ 608|     def __post_init__(self) -> None:
+ 609|         if self.resume and self.overwrite:
+ 610|             raise ValueError("Cannot resume and overwrite at the same time.")
+ 611|         if self.name.startswith("pi05_rby1_connector"):
+ 612|             if self.overwrite:
+ 613|                 raise ValueError("Use a new RB-Y1 experiment name or resume the existing run")
+ 614|             subset = "pilot" if "_pilot" in self.name else "insertion"
+ 615|             if self.data.repo_id != f"local/rby1_connector_{subset}_v21":
+ 616|                 raise ValueError("Connector training requires the matching approved v2.1 subset")
+ 617| 
+....| (생략)
+ 650|             eps=1e-8,
+ 651|             weight_decay=1e-10,
+ 652|             clip_gradient_norm=1.0,
+ 653|         ),
+ 654|     ),
+ 655|     TrainConfig(
+ 656|         name="pi05_rby1_connector",
+ 657|         model=pi0_config.Pi0Config(
+ 658|             pi05=True,
+ 659|             action_horizon=40,
+ 660|         ),
+ 661|         data=LeRobotRBY1DataConfig(
+ 662|             repo_id="local/rby1_connector_insertion_v21",
+ 663|             base_config=DataConfig(prompt_from_task=True),
+ 664|             use_delta_joint_actions=True,
+ 665|         ),
+ 666|         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+ 667|         batch_size=32,
+ 668|         num_train_steps=50_000,
+ 669|         log_interval=100,
+ 670|         save_interval=5_000,
+ 671|         fsdp_devices=1,
+ 672|         freeze_filter=nnx.Nothing,
+ 673|         seed=1000,
+ 674|         lr_schedule=_optimizer.CosineDecaySchedule(
+ 675|             warmup_steps=10_000,
+ 676|             peak_lr=5e-5,
+ 677|             decay_steps=1_000_000,
+ 678|             decay_lr=5e-5,
+ 679|         ),
+ 680|         optimizer=_optimizer.AdamW(
+ 681|             b1=0.9,
+ 682|             b2=0.95,
+ 683|             eps=1e-8,
+ 684|             weight_decay=1e-10,
+ 685|             clip_gradient_norm=1.0,
+ 686|         ),
+ 687|     ),
+ 688|     TrainConfig(
+ 689|         name="pi05_rby1_connector_lora",
+ 690|         model=pi0_config.Pi0Config(
+ 691|             pi05=True,
+ 692|             action_horizon=40,
+ 693|             paligemma_variant="gemma_2b_lora",
+ 694|             action_expert_variant="gemma_300m_lora",
+ 695|         ),
+ 696|         data=LeRobotRBY1DataConfig(
+ 697|             repo_id="local/rby1_connector_insertion_v21",
+ 698|             base_config=DataConfig(prompt_from_task=True),
+ 699|             use_delta_joint_actions=True,
+ 700|         ),
+ 701|         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+ 702|         batch_size=32,
+ 703|         num_train_steps=50_000,
+ 704|         log_interval=100,
+ 705|         save_interval=5_000,
+ 706|         fsdp_devices=1,
+ 707|         freeze_filter=pi0_config.Pi0Config(
+ 708|             pi05=True,
+ 709|             action_horizon=40,
+ 710|             paligemma_variant="gemma_2b_lora",
+ 711|             action_expert_variant="gemma_300m_lora",
+ 712|         ).get_freeze_filter(),
+ 713|         ema_decay=None,
+ 714|         seed=1000,
+ 715|     ),
+ 716|     #
+ 717|     # Inference Aloha configs.
+ 718|     #
+ 719|     TrainConfig(
+ 720|         name="pi0_aloha",

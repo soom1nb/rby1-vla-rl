@@ -1,0 +1,37 @@
+# 원본: rby1-sdk/include/rby1-sdk/robot.h 줄 300-335 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+ 300|   /**
+ 301|    * @brief Enable the control manager.
+ 302|    * 
+ 303|    * Must be called before sending commands to the robot.
+ 304|    * 
+ 305|    * @param unlimited_mode_enabled Whether to enable unlimited mode (default: false).
+ 306|    * @return True if successful, false otherwise.
+ 307|    */
+ 308|   bool EnableControlManager(bool unlimited_mode_enabled = false) const;
+ 309| 
+ 310|   /**
+ 311|    * @brief Disable the control manager.
+ 312|    * 
+ 313|    * @return True if successful, false otherwise.
+ 314|    */
+ 315|   bool DisableControlManager() const;
+ 316| 
+ 317|   /**
+ 318|    * @brief Reset fault in the control manager.
+ 319|    * 
+ 320|    * @return True if successful, false otherwise.
+ 321|    */
+ 322|   bool ResetFaultControlManager() const;
+ 323| 
+ 324|   /**
+ 325|    * @brief Cancel current control operation.
+ 326|    * 
+ 327|    * @return True if successful, false otherwise.
+ 328|    */
+ 329|   bool CancelControl() const;
+ 330| 
+ 331|   /**
+ 332|    * @brief Set tool flange output voltage.
+ 333|    * 
+ 334|    * @param name Tool flange name ("right" or "left").
+ 335|    * @param voltage Output voltage [V]. Common voltages: 12V, 24V. Use 0V to turn off output.

@@ -1,0 +1,394 @@
+# 원본: docs/ref/resfit_paper.pdf (pdftotext 추출본의 III. METHOD, V-B 실로봇 실험 일부. 'NNNN| '는 추출 텍스트 줄 번호)
+ 206| III. METHOD
+ 207| Our method of off-policy RL for residual fine-tuning
+ 208| (ResFiT) of BC policies is illustrated in Fig. 2. It takes
+ 209| as a starting point a base policy, typically trained with BC
+ 210| on an offline dataset of demonstrations using any algorithm
+ 211| or architecture. In our experiments, we chose a base policy
+ 212| with action chunking. Then, we perform online RL using
+ 213| our sample-efficient off-policy recipe to learn residual corrections on top of the base policy. In the following sections,
+ 214| we outline the details of the method, including the design
+ 215| choices and implementation details that are crucial to its
+ 216| success.
+ 217| A. Base Policy: Behavior Cloning with Action Chunking
+ 218| Consider an agent that receives observation ot and performs action at at each timestep t. We first collect a dataset
+ 219| Ddemos of demonstrations, e.g., through human teleoperation
+ 220| in the real world, consisting of successful trajectories τ =
+ 221| (o0 , a0 , o1 , a1 , . . . ). Given this dataset, we train a base policy
+ 222| πψ (at:t+k |ot ) using behavior cloning to predict a sequence of
+ 223| k future actions at each timestep. We train the policy to maximize the log-likelihoodP
+ 224| of the action chunks from the demonstrations, i.e., minψ − ot ,at:t+k ∈Ddemos log πψ (at:t+k |ot ).
+ 225| Predicting a sequence of actions at each timestep, rather
+ 226| than a single action, is known to improve performance [4],
+ 227| [5], [65], [66] and alleviate compounding errors in imitation
+ 228| learning by effectively reducing the task horizon of the
+ 229| problem.
+ 230| Note that although our policies receive only proprioception
+ 231| and image observations ot as input, and do not have access
+ 232| to the actual underlying system state st , the remainder of
+ 233| this section will use the state notation for simplicity.
+ 234| B. fine-tuning with Off-Policy Residual RL
+ 235| The above behavior cloning process produces a policy
+ 236| πbase that has some level of task success. We freeze the
+ 237| base policy and train a new policy πres with RL to learn
+ 238| how to correct mistakes made by πbase and improve policy
+ 239| performance in a way that is (1) agnostic to how πbase is
+ 240| parameterized and trained and (2) stable since we can control
+ 241| the magnitude of this residual to stay relatively close to the
+ 242| base policy, especially during earlier exploration phases.
+ 243| 
+ 244| Algorithm 1 ResFiT: Residual fine-tuning w/ Off-Policy RL
+ 245| Input: pre-trained base πb , dataset of demos Doffline
+ 246| Initialize: residual policy πθ , Q ensemble Qϕ1 , . . . QϕN ,
+ 247| vision encoder fω , empty buffer Donline
+ 248| Initialize: set target networks θ′ ← θ, ϕ′i ← ϕi
+ 249| 1: for step = 1, 2, . . . , buffer warmup steps do
+ 250| 2:
+ 251| Sample noise ϵt ∼ U(−noise scale, noise scale)
+ 252| 3:
+ 253| Step env with at = ϵt + abt where abt ∼ πb (st )
+ 254| 4:
+ 255| Observe next state st+1 , reward rt , done flag dt
+ 256| 5:
+ 257| Add transition (st , abt , at , st+1 , abt+1 , rt , dt ) to Donline
+ 258| 6: end for
+ 259| 7: repeat
+ 260| 8:
+ 261| abt ∼ πb (st ) and art ∼ πθ (st , abt )
+ 262| 9:
+ 263| Step env with at = abt + art
+ 264| 10:
+ 265| Add (st , abt , at , st+1 , abt+1 , rt , dt ) to Donline
+ 266| 11:
+ 267| Repeat UTD times:
+ 268| 12:
+ 269| Sample batch B evenly from Doffline , Donline
+ 270| 13:
+ 271| Update critic using B:
+ 272| 14:
+ 273| art+1 ∼ πθ′ (st+1 , abt+1 )
+ 274| 15:
+ 275| 
+ 276| Compute at+1 = abt+1 + art+1
+ 277| 
+ 278| 16:
+ 279| 
+ 280| y = rt +(1−dt )∗γ∗minsubset(i) Qϕ′i (st+1 , at+1 )
+ 281| 
+ 282| 17:
+ 283| 
+ 284| Update ϕi , ω to minimize MSE(Qϕi (st , at ), y)
+ 285| 
+ 286| 18:
+ 287| 19:
+ 288| 20:
+ 289| 
+ 290| Update critic targets ϕ′i ← ρϕ′i + (1 − ρ)ϕi
+ 291| Update actor using latest B:
+ 292| Update θ to maximize:
+ 293| PN
+ 294| 1
+ 295| b
+ 296| b
+ 297| i=1 Qϕi (st , πθ (st , at ) + at )
+ 298| N
+ 299| 
+ 300| 21:
+ 301| Update actor target θ′ ← ρθ′ + (1 − ρ)θ
+ 302| 22: until convergence
+ 303| 
+ 304| For the critic, recall the Bellman equation describing the
+ 305| optimal action-value function for a standard Q⋆ (st , at ):
+ 306| h
+ 307| i
+ 308| ⋆
+ 309| ′
+ 310| Q⋆ (st , at ) = E
+ 311| rt + γ max
+ 312| Q
+ 313| (s
+ 314| ,
+ 315| a
+ 316| )
+ 317| . (1)
+ 318| t+1
+ 319| ′
+ 320| st+1 ∼P
+ 321| 
+ 322| a
+ 323| 
+ 324| We train our value approximator Qϕ to approximate Q⋆ by
+ 325| using the Mean-Squared Bellman Error (MSBE) loss, which
+ 326| simply tells us how close our approximator is to satisfying
+ 327| the Bellman equation. Given a dataset D of transitions
+ 328| (st , at , rt , st+1 , dt ), st+1 is the resulting state from taking
+ 329| action at from state st , rt is the resulting reward, and dt
+ 330| 
+ 331| BoxClean
+ 332| 
+ 333| 1.0
+ 334| 
+ 335| Success Rate
+ 336| 
+ 337| 0.8
+ 338| 
+ 339| 0.6
+ 340| 
+ 341| 0.4
+ 342| 
+ 343| 0.2
+ 344| 
+ 345| 0.0
+ 346| 
+ 347| Can
+ 348| 
+ 349| Square
+ 350| 
+ 351| BoxCleanup
+ 352| 
+ 353| CanSort
+ 354| 
+ 355| Coffee
+ 356| 
+ 357| Fig. 3. Our simulation tasks from Robomimic and DexMimicGen, spanning single-arm manipulation as well as bimanual coordination tasks.
+ 358| indicates whether state st+1 is terminal. Using our policy in
+ 359| place of the max Q, the loss for our residual setting becomes:
+ 360| "
+ 361| L(ϕ) =
+ 362| 
+ 363| E
+ 364| (st ,at ,rt ,st+1 ,dt )∼D
+ 365| 
+ 366| Qϕ (st , at )−
+ 367| 
+ 368| (2)
+ 369| !2 
+ 370| 
+ 371| base
+ 372| rt + γ(1 − d)Qϕ (st+1 , abase
+ 373| t+1 + πθ (st+1 , at+1 ))
+ 374| 
+ 375| 
+ 376| 
+ 377| 
+ 378| 
+ 379| where abase
+ 380| t+1 = πbase (st+1 ). Moving on to the policy, recall
+ 381| that given an optimal action-value function Q⋆ (s, a), the
+ 382| optimal action a⋆ can be found by simply taking the max
+ 383| over actions of Q⋆ (s, a). So in our case of continual actions,
+ 384| and given that Q is differentiable, we can train our policy
+ 385| πθ (s) by simply performing gradient ascent on the value
+ 386| function, with respect to the policy parameters:
+ 387| 
+ 388| 
+ 389| L(θ) = −
+ 390| E
+ 391| Qϕ (st , abase
+ 392| + πθ (st , abase
+ 393| (3)
+ 394| t
+ 395| t )) .
+ 396| base
+ 397| (st ,at )∼D
+ 398| C. Design Decisions
+ 399| As described above, our approach uses off-policy data
+ 400| and interleaves using the Bellman equation to train the Qfunction with using the Q-function to train the policy. In
+ 401| the following, we detail the key design choices that were
+ 402| required to achieve stable residual fine-tuning performance
+ 403| across different tasks and embodiments, present our complete
+ 404| method in Algorithm 1, and later validate these decisions
+ 405| through ablations.
+ 406| We use Update-to-Data ratio (UTD) > 1, as prior works
+ 407| have shown that increasing the UTD, i.e., the number of
+ 408| model updates one takes per data point collected in the
+ 409| environment, can be an effective way of improving sample
+ 410| efficiency [56], [69]. We also use n-step returns (in particular, our n = 3), similar to CQN [60] and IBRL [46],
+ 411| which is shown to help with long-horizon and sparsereward tasks [70]. Whereas Monte Carlo methods roll out
+ 412| the entire trajectory before doing updates, and standard Qlearning looks ahead just 1 step with value bootstrapping
+ 413| rP
+ 414| t + γQ(st+1 , at+1 ), here we instead look ahead n steps:
+ 415| n−1 i
+ 416| n
+ 417| i=0 γ r + γ Q(st+n , at+n ) [71]. Note that we omit this
+ 418| detail in Algorithm 1 for simplicity.
+ 419| A common issue for off-policy RL is that when the Qfunction gets queried with out-of-distribution actions, the
+ 420| values can often be overestimated due to the use of function
+ 421| approximation. Drawing from RLPD [56], we add layer
+ 422| 
+ 423| Residual Off-Policy
+ 424| Residual On-Policy (PPO)
+ 425| 
+ 426| 0
+ 427| 
+ 428| 10
+ 429| 
+ 430| 20
+ 431| 
+ 432| 30
+ 433| 
+ 434| 40
+ 435| 
+ 436| Environment Steps (×1M)
+ 437| 
+ 438| Fig. 4. PPO vs. offpolicy RL in ResFiT.
+ 439| 
+ 440| normalization [72] to the critic to mitigate catastrophic overestimation without explicitly constraining the policy, which
+ 441| turns out to be crucial to the performance of the policy.
+ 442| We also incorporate several other established practices
+ 443| in our implementation. Following TD3 [53], we employ
+ 444| delayed actor updates (every 2-8 critic updates) to alleviate
+ 445| instability that stems from updates done with poor value
+ 446| estimates, we use Polyak averaging (τ = 0.005) to update
+ 447| target networks, and we perform target policy smoothing by
+ 448| adding noise to the action that forms the Q target, to help
+ 449| with brittle behavior caused by sharp peaks in learned Q
+ 450| function approximators. We also use Randomized Ensembled
+ 451| Double Q-Learning [69] for reducing overestimation bias, by
+ 452| computing TD-targets as y = r + γ mini∈S Qϕi (s′ , πθ (s′ ))
+ 453| from a random subset S of N Q functions,
+ 454| while policy
+ 455| PN
+ 456| updates utilize the full ensemble: ∇θ N1 i=1 Qϕi (s, πθ (s)).
+ 457| For visual inputs, we adopt a shallow ViT [73] encoder
+ 458| with DrQ-style [74] random shift augmentations to help with
+ 459| overfitting. Finally, we use our demonstration data not only
+ 460| to train our base policy but also during the online RL phase
+ 461| via symmetric sampling [56], by sampling 50% of each batch
+ 462| from this frozen offline data, and the remaining 50% from
+ 463| our constantly growing online buffer.
+
+ 678| B. Real-World Experiments
+ 679| We demonstrate ResFiT on a real-world bimanual dexterous manipulation platform - the wheeled Vega humanoid
+ 680| from Dexmate. Vega has two 7-DoF arms, two 6-DoF
+ 681| OyMotion dexterous hands, and 2 image streams coming
+ 682| from a Zed camera mounted on its 3-DoF head. We use
+ 683| absolute joint position control in the real world for each of
+ 684| these joints, making the action space dimension 29.
+ 685| Tasks. We perform two tasks in the real world:
+ 686| WoollyBallPnP
+ 687| and
+ 688| PackageHandover.
+ 689| In
+ 690| WoollyBallPnP, the right hand picks up a ball from a
+ 691| random table location and puts it into a randomly placed
+ 692| tote. In PackageHandover, the right hand picks up a
+ 693| deformable package, hands it to the left hand, and places it
+ 694| into a tote on the left side of the workspace.
+ 695| Real-world Infrastructure. Our real-world setup includes
+ 696| safety limits implemented using the force-torque sensor in
+ 697| the robot’s wrists, and a collision checking implementation
+ 698| to prevent robot self-collisions. We built a system for performing RL in the real world, where the operator either lets
+ 699| each episode timeout or marks the result of each episode
+ 700| as success or failure, and then resets the scene. During
+ 701| RL training, we noticed that the bottleneck in wall-clock
+ 702| time was due to the model updates, as opposed to the data
+ 703| collection, due to the high UTD ratio. To enable higher data
+ 704| throughput, we split the actor and the learner into separate
+ 705| processes. In particular, after a completed trajectory that
+ 706| either succeeded, failed, or timed out, the learner process
+ 707| loads the latest replay buffer and performs model updates,
+ 708| while the data collector resets the scene and starts the next
+ 709| trajectory with the actor process. Note that the only reward
+ 710| for these rollouts was a single 1 for success and 0 otherwise.
+ 711| Evaluation protocol. Real-world robot evaluations often
+ 712| suffer from confounding factors like environmental drift
+ 713| and lighting changes, especially when policies are evaluated
+ 714| 
+ 715| 0.8
+ 716| 
+ 717| 0.8
+ 718| 
+ 719| 0.6
+ 720| 
+ 721| 0.6
+ 722| 
+ 723| 0.4
+ 724| 
+ 725| 0.4
+ 726| 
+ 727| 0.2
+ 728| 
+ 729| 0.2
+ 730| 
+ 731| 0.0
+ 732| 
+ 733| 0
+ 734| 
+ 735| 100
+ 736| 
+ 737| 200
+ 738| 
+ 739| 300
+ 740| 
+ 741| 0.0
+ 742| 
+ 743| 0
+ 744| 
+ 745| 100
+ 746| 
+ 747| Environment Steps (×1000)
+ 748| UTD0.25
+ 749| 
+ 750| UTD0.5
+ 751| 
+ 752| UTD1
+ 753| 
+ 754| n-step Comparison
+ 755| 
+ 756| Coffee
+ 757| 
+ 758| 1.0
+ 759| 
+ 908| B. Real-World RL Results
+ 909| In the real world, we apply our methods to two
+ 910| tasks, WoollyBallPnP and PackageHandover. We use
+ 911| ACT [6] as the base policy for both tasks.
+ 912| For WoollyBallPnP, we trained our base ACT policy
+ 913| on a pick-and-place task with around 1,000 demonstrations
+ 914| across 4 different objects with random robot start locations,
+ 915| random object locations, and random placement tote locations. We then evaluated it on the object that it most struggled
+ 916| with: a small, gray, and woolly ball. The base policy achieved
+ 917| only 14% success on this task, with the main failure mode
+ 918| being hovering and missed grasps with the dexterous hand.
+ 919| With 134 rollouts of autonomous RL execution (≈ 15
+ 920| minutes worth of robot execution data) specifically on this
+ 921| woolly ball, ResFiT boosted the performance of the base
+ 922| model from 14% to 64%.
+ 923| PackageHandover is a more difficult task since it
+ 924| requires two-arm coordination and involves a longer task
+ 925| horizon before experiencing any potential reward. For this
+ 926| task, our base policy was able to achieve a 23% success rate
+ 927| with around 900 demonstrations, and after 343 RL episodes
+ 928| (≈ 76 minutes worth of data) in the real world, ResFiT was
+ 929| able to boost the task performance to 64%. To the best of our
+ 930| 
+ 931| Fig. 7. Real-world results of applying ResFiT, where our residual RL approach shows a significant boost in performance
+ 932| over the base model, on a 29-DoF bimanual wheeled humanoid robot with two 5-fingered hands.
+ 933| knowledge, this is the first demonstration of real-world RL
+ 934| performed on a bimanual dexterous manipulation humanoid
+ 935| with two five-fingered hands, trained fully in the real world.
+ 936| 
+ 937| efficient RL methods cannot enable autonomous skill improvement that scales independently of human oversight.
+ 938| 
+ 939| VI. DISCUSSION
+ 940| 
+ 941| We thank Himanshu Gaurav Singh for technical discussions, helping with the filtered BC baseline, and feedback on
+ 942| the paper draft. Younggyo Seo provided valuable input for
+ 943| real-world implementation and offered constructive feedback
+ 944| on the paper. We also thank Carmelo Sferrazza and Ruihan Yang for their comments on the manuscript. Benjamin
+ 945| Colby, Hassan Farooq, and Sumedh Sontakke helped with
+ 946| real-world experiments. Finally, we appreciate the technical
+ 947| discussions during early project development from Quiang
+ 948| Li, Seohong Park, Perry Dong, Hengyuan Hu, and Suvir
+ 949| Mirchandani.
+ 950| 
+ 951| We demonstrate that decoupling the pre-training and finetuning stages can resolve a tension in the current robot learning paradigm: action chunking and larger policies improve
+ 952| BC performance but create intractably high-dimensional action spaces for RL (870 dims in our case). By learning only
+ 953| single-step corrections atop a frozen base policy, we maintain
+ 954| long-horizon reasoning while keeping optimization tractable.
+ 955| An insight from our experiments is that the base policy
+ 956| serves a dual purpose beyond providing a good initialization. First, it acts as an implicit safety constraint: Policies
+ 957| trained without this regularization converge to faster but
+ 958| more aggressive behaviors that are unsuitable for real-world
+ 959| deployment. Second, it provides a powerful exploration prior

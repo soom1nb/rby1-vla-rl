@@ -1,0 +1,277 @@
+# 원본: third_party/residual-offpolicy-rl/resfit/rl_finetuning/config/residual_td3.py 줄 1-276 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+   1| # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.  
+   2| 
+   3| # SPDX-License-Identifier: CC-BY-NC-4.0
+   4| 
+   5| from __future__ import annotations
+   6| 
+   7| from dataclasses import dataclass, field
+   8| 
+   9| from hydra.core.config_store import ConfigStore
+  10| 
+  11| from resfit.rl_finetuning.config.rlpd import ActorConfig, QAgentConfig, RLPDAlgoConfig, RLPDDexmgConfig
+  12| 
+  13| 
+  14| @dataclass
+  15| class OfflineDataConfig:
+  16|     name: str = "ankile/robomimic-mh-can-image"
+  17|     num_episodes: int | None = 300
+  18|     # Offline data action labeling options
+  19|     use_base_policy_for_base_actions: bool = True
+  20|     # Normalization safeguards
+  21|     min_action_range: float = 1e-1  # Minimum range for any action dimension to prevent normalization blow-up
+  22|     min_state_std: float = 1e-1  # Minimum std for any state dimension to prevent normalization blow-up
+  23| 
+  24| 
+  25| @dataclass
+  26| class WandBConfig:
+  27|     project: str = "robomimic-can-residual-td3"
+  28|     mode: str = "online"
+  29|     entity: str | None = None
+  30|     notes: str | None = None
+  31|     continue_run_id: str | None = None
+  32|     name: str | None = None
+  33|     group: str | None = None
+  34| 
+  35| 
+  36| @dataclass
+  37| class BasePolicyConfig:
+  38|     wandb_id: str = "TODO"
+  39|     wt_type: str = "best"
+  40|     wt_version: str = "latest"
+  41| 
+  42| 
+  43| @dataclass
+  44| class ResidualTD3AlgoConfig(RLPDAlgoConfig):
+  45|     # ------------------------------------------------------------------
+  46|     # Critic warmup phase ----------------------------------------------
+  47|     # ------------------------------------------------------------------
+  48|     # Number of critic-only updates before training the actor
+  49|     critic_warmup_steps: int = 10_000
+  50| 
+  51|     # ------------------------------------------------------------------
+  52|     # Random action exploration -----------------------------------------
+  53|     # ------------------------------------------------------------------
+  54|     # Scale for random action noise during initial exploration phase
+  55|     # Actions are sampled as: rand_actions = torch.rand(...) * 2 * random_action_noise_scale - random_action_noise_scale
+  56|     random_action_noise_scale: float = 0.2  # Default: uniform in [-1, 1]
+  57| 
+  58|     # Whether to use base policy + noise (True) or pure uniform noise (False) during warmup
+  59|     # Note: Environment wrapper always applies base_action + residual_action
+  60|     # True: residual_action = noise (resulting in base_action + noise)
+  61|     # False: residual_action = pure_random - base_action (resulting in pure_random)
+  62|     use_base_policy_for_warmup: bool = True
+  63| 
+  64|     # ------------------------------------------------------------------
+  65|     # Standard deviation schedule -------------------------------------------
+  66|     # ------------------------------------------------------------------
+  67|     stddev_max: float = 0.05
+  68|     stddev_min: float = 0.05
+  69|     stddev_step: int = 300_000
+  70| 
+  71|     # Progressive clipping schedule for the residual actions
+  72|     # I.e., starts clipping linearly from 0 to action scale over progressive_clipping_steps steps
+  73|     progressive_clipping_steps: int = 0
+  74| 
+  75| 
+  76| # -----------------------------------------------------------------------------
+  77| # Top-level experiment config --------------------------------------------------
+  78| # -----------------------------------------------------------------------------
+  79| @dataclass
+  80| class ResidualTD3DexmgConfig(RLPDDexmgConfig):
+  81|     actor_name: str | None = None  # Inferred from base policy config
+  82| 
+  83|     # ------------------------------------------------------------------
+  84|     # Algorithm & optimisation
+  85|     # ------------------------------------------------------------------
+  86|     algo: ResidualTD3AlgoConfig = field(default_factory=ResidualTD3AlgoConfig)
+  87| 
+  88|     # ------------------------------------------------------------------
+  89|     # Network architectures
+  90|     # ------------------------------------------------------------------
+  91|     agent: QAgentConfig = field(
+  92|         default_factory=lambda: QAgentConfig(
+  93|             actor_lr=1e-6,
+  94|             critic_lr=1e-4,
+  95|             critic_target_tau=0.005,
+  96|             actor=ActorConfig(
+  97|                 action_scale=0.1,
+  98|                 actor_last_layer_init_scale=0.0,  # imp for residual
+  99|             ),
+ 100|         )
+ 101|     )
+ 102| 
+ 103|     # ------------------------------------------------------------------
+ 104|     # Offline dataset
+ 105|     # ------------------------------------------------------------------
+ 106|     offline_data: OfflineDataConfig | None = field(default_factory=OfflineDataConfig)
+ 107| 
+ 108|     # ------------------------------------------------------------------
+ 109|     # Base policy
+ 110|     # ------------------------------------------------------------------
+ 111|     base_policy: BasePolicyConfig = field(default_factory=BasePolicyConfig)
+ 112| 
+ 113|     # ------------------------------------------------------------------
+ 114|     # Weights & Biases logging
+ 115|     # ------------------------------------------------------------------
+ 116|     wandb: WandBConfig = field(default_factory=WandBConfig)
+ 117| 
+ 118|     # ------------------------------------------------------------------
+ 119|     # Logging / checkpointing
+ 120|     # ------------------------------------------------------------------
+ 121|     eval_interval_every_steps: int = 10_000
+ 122| 
+ 123|     # Whether to run an evaluation pass before training begins (at step 0)
+ 124|     eval_first: bool = True
+ 125| 
+ 126| 
+ 127| @dataclass
+ 128| class ResidualTD3CanConfig(ResidualTD3DexmgConfig):
+ 129|     task: str = "Can"
+ 130| 
+ 131|     offline_data: OfflineDataConfig = field(
+ 132|         default_factory=lambda: OfflineDataConfig(
+ 133|             name="ankile/robomimic-mh-can-image",
+ 134|             num_episodes=300,
+ 135|         )
+ 136|     )
+ 137| 
+ 138|     base_policy: BasePolicyConfig = field(
+ 139|         default_factory=lambda: BasePolicyConfig(
+ 140|             wandb_id="robomimic-can-bc/sdo8cku7",
+ 141|         )
+ 142|     )
+ 143| 
+ 144|     wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="robomimic-can-residual-td3"))
+ 145| 
+ 146| 
+ 147| @dataclass
+ 148| class ResidualTD3SquareConfig(ResidualTD3DexmgConfig):
+ 149|     task: str = "Square"
+ 150| 
+ 151|     offline_data: OfflineDataConfig = field(
+ 152|         default_factory=lambda: OfflineDataConfig(
+ 153|             name="ankile/robomimic-mh-square-image",
+ 154|             num_episodes=300,
+ 155|         )
+ 156|     )
+ 157| 
+ 158|     base_policy: BasePolicyConfig = field(
+ 159|         default_factory=lambda: BasePolicyConfig(
+ 160|             wandb_id="robomimic-square-bc/dzbkdpwp",
+ 161|         )
+ 162|     )
+ 163| 
+ 164|     wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="robomimic-square-residual-td3"))
+ 165| 
+ 166| 
+ 167| @dataclass
+ 168| class ResidualTD3BoxCleanConfig(ResidualTD3DexmgConfig):
+ 169|     task: str = "TwoArmBoxCleanup"
+ 170| 
+ 171|     rl_camera: list[str] = field(
+ 172|         default_factory=lambda: [
+ 173|             "observation.images.agentview",
+ 174|             "observation.images.robot0_eye_in_hand",
+ 175|             "observation.images.robot1_eye_in_hand",
+ 176|         ]
+ 177|     )
+ 178| 
+ 179|     algo: ResidualTD3AlgoConfig = field(
+ 180|         default_factory=lambda: ResidualTD3AlgoConfig(
+ 181|             total_timesteps=500_000,
+ 182|         )
+ 183|     )
+ 184| 
+ 185|     wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="dexmg-box-clean-residual-td3"))
+ 186| 
+ 187|     offline_data: OfflineDataConfig = field(
+ 188|         default_factory=lambda: OfflineDataConfig(
+ 189|             name="ankile/dexmg-two-arm-box-cleanup",
+ 190|             num_episodes=1_000,
+ 191|         )
+ 192|     )
+ 193|     base_policy: BasePolicyConfig = field(
+ 194|         default_factory=lambda: BasePolicyConfig(
+ 195|             wandb_id="TODO",
+ 196|             wt_type="best",
+ 197|             wt_version="latest",
+ 198|         )
+ 199|     )
+ 200| 
+ 201| 
+ 202| @dataclass
+ 203| class ResidualTD3CoffeeConfig(ResidualTD3BoxCleanConfig):
+ 204|     task: str = "TwoArmCoffee"
+ 205| 
+ 206|     rl_camera: list[str] = field(
+ 207|         default_factory=lambda: [
+ 208|             "observation.images.agentview",
+ 209|             "observation.images.robot0_eye_in_left_hand",
+ 210|             "observation.images.robot0_eye_in_right_hand",
+ 211|         ]
+ 212|     )
+ 213| 
+ 214|     algo: ResidualTD3AlgoConfig = field(
+ 215|         default_factory=lambda: ResidualTD3AlgoConfig(
+ 216|             total_timesteps=500_000,
+ 217|         )
+ 218|     )
+ 219| 
+ 220|     wandb: WandBConfig = field(
+ 221|         default_factory=lambda: WandBConfig(project="dexmg-coffee-residual-td3", notes="all cameras")
+ 222|     )
+ 223| 
+ 224|     offline_data: OfflineDataConfig = field(
+ 225|         default_factory=lambda: OfflineDataConfig(
+ 226|             name="ankile/dexmg-two-arm-coffee",
+ 227|             num_episodes=1_000,
+ 228|         )
+ 229|     )
+ 230|     base_policy: BasePolicyConfig = field(
+ 231|         default_factory=lambda: BasePolicyConfig(
+ 232|             wandb_id="TODO",
+ 233|             wt_type="best",
+ 234|             wt_version="latest",
+ 235|         )
+ 236|     )
+ 237| 
+ 238| @dataclass
+ 239| class ResidualTD3TwoArmCanSortConfig(ResidualTD3BoxCleanConfig):
+ 240|     task: str = "TwoArmCanSortRandom"
+ 241| 
+ 242|     rl_camera: list[str] = field(
+ 243|         default_factory=lambda: [
+ 244|             "observation.images.frontview",
+ 245|             "observation.images.robot0_eye_in_left_hand",
+ 246|             "observation.images.robot0_eye_in_right_hand",
+ 247|         ]
+ 248|     )
+ 249| 
+ 250|     wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="dexmg-cansort-residual-td3"))
+ 251| 
+ 252|     offline_data: OfflineDataConfig = field(
+ 253|         default_factory=lambda: OfflineDataConfig(
+ 254|             name="ankile/dexmg-two-arm-can-sort-random",
+ 255|             num_episodes=1_000,
+ 256|         )
+ 257|     )
+ 258|     base_policy: BasePolicyConfig = field(
+ 259|         default_factory=lambda: BasePolicyConfig(
+ 260|             wandb_id="TODO",
+ 261|             wt_type="best",
+ 262|             wt_version="latest",
+ 263|         )
+ 264|     )
+ 265| 
+ 266| 
+ 267| # -----------------------------------------------------------------------------
+ 268| # Register with Hydra
+ 269| # -----------------------------------------------------------------------------
+ 270| cs = ConfigStore.instance()
+ 271| cs.store(name="residual_td3_dexmg_config", node=ResidualTD3DexmgConfig)
+ 272| cs.store(name="residual_td3_can_config", node=ResidualTD3CanConfig)
+ 273| cs.store(name="residual_td3_square_config", node=ResidualTD3SquareConfig)
+ 274| cs.store(name="residual_td3_box_clean_config", node=ResidualTD3BoxCleanConfig)
+ 275| cs.store(name="residual_td3_coffee_config", node=ResidualTD3CoffeeConfig)
+ 276| cs.store(name="residual_td3_two_arm_cansort_config", node=ResidualTD3TwoArmCanSortConfig)
