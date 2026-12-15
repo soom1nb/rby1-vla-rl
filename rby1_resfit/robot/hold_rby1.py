@@ -94,6 +94,9 @@ class HoldRby1(RecordingRby1):
         if not ok:
             raise RuntimeError(f"{CUTOFF} is {value!r}, expected 5. This program does not write robot parameters")
 
+    def __del__(self) -> None:
+        """No disconnect when collected: LeRobot's safety net (lerobot/robots/robot.py:76-85) would cut flange power."""
+
     def restart_ramp(self) -> None:
         """The next command starts the plugin's slow startup ramp again (teleop takeover)."""
         self._action_start_time = None
