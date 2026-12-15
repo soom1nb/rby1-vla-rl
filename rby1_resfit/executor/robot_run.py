@@ -136,8 +136,11 @@ class StageLog:
             path = Path(name)
             if not path.is_file() or digest(path) != sha:
                 return False
-        records = [json.loads(line) for line in Path(evidence["records"]).read_text().splitlines() if line.strip()]
-        return healthy(entry["stage"], records, safety)
+        try:
+            records = [json.loads(line) for line in Path(evidence["records"]).read_text().splitlines() if line.strip()]
+            return healthy(entry["stage"], records, safety)
+        except (KeyError, TypeError, ValueError):  # malformed evidence never counts
+            return False
 
     def passes(self, key: dict, safety) -> list[str]:
         passed: list[str] = []

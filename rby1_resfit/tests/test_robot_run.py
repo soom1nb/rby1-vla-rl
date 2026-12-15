@@ -98,6 +98,12 @@ class RobotRunTests(unittest.TestCase):
         log.require("dry", key, safety)
         with self.assertRaises(SystemExit):
             log.require("base_only", key, safety)
+        # Malformed evidence is refused, not a crash.
+        bad = self.root / "bad_dry.jsonl"
+        bad.write_text(json.dumps({"stage": "dry"}) + "\n")
+        forged = {"stage": "dry", "key": key, "passed": True, "status": "completed",
+                  "evidence": {"records": str(bad), "files": {str(bad): robot_run.digest(bad)}}}
+        self.assertFalse(log.proven(forged, safety))
         # Changed evidence no longer counts.
         records = Path(entry["evidence"]["records"])
         records.write_text(records.read_text() + "\n")
