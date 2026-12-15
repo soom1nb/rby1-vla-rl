@@ -25,6 +25,10 @@ class Observation:
     timestamp: float
 
 
+class Invalidated(Exception):
+    """Operator invalidated the trial without an overload."""
+
+
 class EndAttempt(Exception):
     """Operator ended the attempt between transmissions. No new action was sent."""
 
@@ -72,6 +76,7 @@ def collect(
     full_task=False,
     start_check=None,
     video=None,
+    zero_required=False,
 ):
     """Train on alignment segments only. Full-task evaluation uses a regrasp gate."""
     if full_task and mode not in ("base_only", "eval"):
@@ -197,6 +202,8 @@ def collect(
                 proposal, dx = base.copy(), np.zeros(3, np.float32)
             else:
                 proposal, dx = learner.act(*row, mode=mode, rng=rng)
+            if zero_required and (np.any(dx) or not np.array_equal(proposal, base)):
+                raise Rejected("Nonzero proposal in zero check")
             if (
                 not np.array_equal(proposal[:7], base[:7])
                 or not np.array_equal(proposal[14:], base[14:])
@@ -237,8 +244,6 @@ def collect(
             rows.append(row)
             applied.append(previous)
             offsets.append(dx)
-            if outcome == "x":
-                return None
             if obs.timestamp <= stamp:
                 raise ValueError("stale post-action observation")
             try:
@@ -264,6 +269,8 @@ def collect(
                     raise
                 outcome = "F8"
                 break
+            if outcome == "x":
+                return None
             gate.update(obs.state, port.error(model.fk(obs.q))[:3])
             if not (full_task and outcome in ("F0", "F1")) and outcome not in (
                 "",
@@ -286,18 +293,26 @@ def collect(
                 break
     except SystemFault:
         raise
+    except Invalidated:
+        return None
     except Rejected:
         if not applied:
             raise
         outcome = "F8"
     finally:
+        if outcome == "F8" and real:
+            env.safety_stop = True
         env.stop()
     if getattr(env, "keys", None) is not None:
-        decision = env.keys.finish()
-        if decision == "x":
-            return None
-        if decision == "F8" or outcome == "failure":
-            outcome = decision
+        if outcome == "F8" or getattr(env, "safety_stop", False):
+            outcome = "F8"
+            env.keys.finish(stopped=True)
+        else:
+            decision = env.keys.finish()
+            if decision == "x":
+                return None
+            if decision == "F8" or outcome == "failure":
+                outcome = decision
     if not full_task and outcome in ("F0", "F1"):
         raise ValueError("Pickup and handover failures require full-task mode")
     if outcome == "success" and (

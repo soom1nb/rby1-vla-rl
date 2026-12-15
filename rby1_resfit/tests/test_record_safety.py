@@ -190,9 +190,9 @@ class OutcomeTests(unittest.TestCase):
     def test_success_requires_explicit_confirm_and_valid_transition(self):
         for i, (keys, outcome) in enumerate(
             (
-                ("e", "unreviewed"),
+                ("n", "unreviewed"),
                 ("0", "failure"),
-                ("ff1", "failure"),
+                ("01", "failure"),
                 ("1", "success"),
                 ("1q", "aborted"),
                 ("q1", "aborted"),
@@ -275,10 +275,10 @@ class OutcomeTests(unittest.TestCase):
         r.on_add_frame()
         r.on_key("a")
         r.on_add_frame()
-        r.on_key("e")
+        r.on_key("right")
         r.end_loop()
         r.start_loop(recording=False, duration=20)
-        r.on_key("u")
+        r.on_key("a")
         r.on_key("1")
         ep = r.begin_save(0)
         self.assertFalse(ep.success)
@@ -286,7 +286,7 @@ class OutcomeTests(unittest.TestCase):
 
     def test_manual_review_and_aborted_lock(self):
         args = ["edit", "--meta-dir", str(self.path), "--episode", "0", "--success", "true"]
-        self.episode("e")
+        self.episode("n")
         with patch.object(sys, "argv", args), redirect_stdout(io.StringIO()):
             edit_stage_meta.main()
         approved = json.loads((self.path / "episodes/episode_000000.json").read_text())

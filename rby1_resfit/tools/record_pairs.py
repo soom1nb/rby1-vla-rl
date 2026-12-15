@@ -41,7 +41,15 @@ def sample(robot, previous):
 def capture(robot, output, count, prompt=input):
     if count < 5 or output.suffix != ".npz" or output.exists() or output.is_symlink():
         raise ValueError("Need >=5 pairs and a new .npz output")
+    from .capture_port_pairs import PairCapture, check_pairs
+
     rows, previous = [], -np.inf
+
+    def read():
+        nonlocal previous
+        q, previous = sample(robot, previous)
+        return q
+
     while len(rows) < count:
         pair = []
         for name in ("approach", "inserted"):
@@ -52,10 +60,16 @@ def capture(robot, output, count, prompt=input):
                 return False
             if key:
                 break
-            q, previous = sample(robot, previous)
+            q = PairCapture(read).capture()
             pair.append((q, previous))
         if len(pair) == 2:
             rows.append(pair)
+    report = check_pairs(
+        np.stack([a[0] for a, b in rows]), np.stack([b[0] for a, b in rows])
+    )
+    if not report["ok"]:
+        raise ValueError(report)
+    output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent) as tmp:
         np.savez(
             tmp,

@@ -40,3 +40,20 @@ pairs.npz
 port.npz
 train_starts.json
 eval_starts.json
+
+# Local stage records and distributed learner runs
+stage_log.jsonl
+stage_log.jsonl.lock
+.learner.lock
+learner_log.jsonl
+eval_scores.json
+cache/actor/
+cache/binding.json
+run_id
+actor/latest.json
+actor/ep*.pt
+ckpt/ep*.pt
+online/*.npz
+evaluation/*.npz
+full/*.npz
+blind/*.npz

@@ -20,7 +20,9 @@ def evidence(trial):
         "steps": str(trial.get("steps", 0)),
         "front_video": trial.get("front_video", ""),
         "left_video": trial.get("left_video", ""),
-        "safety_events": "F8" if trial.get("failure") == "F8" else "",
+        "safety_events": "F8"
+        if trial.get("failure") == "F8" or trial.get("safety_stop")
+        else "",
         "note": trial.get("reason", ""),
     }
 

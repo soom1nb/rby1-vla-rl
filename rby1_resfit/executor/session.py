@@ -9,6 +9,24 @@ from .episode_runner import collect
 from .pi05_client import ChunkPolicy
 
 
+class BaseOnly:
+    """Keep the same proposal checks without creating a learner or loading RL data."""
+
+    updates = 0
+
+    def __init__(self, site=None):
+        from ..rl.learner import LearnerConfig
+
+        self.config = (
+            LearnerConfig(action_scale=tuple(site.action_scale), clip_q=site.clip_q)
+            if site
+            else LearnerConfig()
+        )
+
+    def act(self, *args, **kwargs):
+        raise RuntimeError("Base-only mode cannot request a residual")
+
+
 def run_attempt(
     env,
     model,
@@ -37,23 +55,30 @@ def run_attempt(
         raise ValueError("Expected a new .npz path")
     if mode not in ("train", "base_only", "eval"):
         raise ValueError("Unknown session mode")
-    data = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    ckpt_id, calibration_id = data["setup"]
-    if calibration_id != port.id or env.is_mock is not data["synthetic"]:
-        raise ValueError("Calibration or mock flag differs from checkpoint")
-    if not data["synthetic"] and data["task"] != prompt:
-        raise ValueError("Task prompt differs from the demonstration prompt")
-    if real and (env.is_mock or infer.checkpoint_id != ckpt_id):
-        raise ValueError("Frozen π0.5 checkpoint mismatch")
-    if mode == "train":
-        mode = (
-            "warmup"
-            if data["steps"] < data["schedule"]["learning_starts"]
-            else "explore"
-        )
-    from ..rl.learner import Learner
+    if checkpoint is None:
+        if mode != "base_only" or not getattr(infer, "checkpoint_id", None):
+            raise ValueError("Only base_only can use a bound π0.5 client alone")
+        agent = BaseOnly(getattr(getattr(env, "hw", None), "site", None))
+        if real and env.is_mock:
+            raise ValueError("Mock cannot be real")
+    else:
+        data = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        ckpt_id, calibration_id = data["setup"]
+        if calibration_id != port.id or env.is_mock is not data["synthetic"]:
+            raise ValueError("Calibration or mock flag differs from checkpoint")
+        if not data["synthetic"] and data["task"] != prompt:
+            raise ValueError("Task prompt differs from the demonstration prompt")
+        if real and (env.is_mock or infer.checkpoint_id != ckpt_id):
+            raise ValueError("Frozen π0.5 checkpoint mismatch")
+        if mode == "train":
+            mode = (
+                "warmup"
+                if data["steps"] < data["schedule"]["learning_starts"]
+                else "explore"
+            )
+        from ..rl.learner import Learner
 
-    agent = Learner.from_state_dict(data["learner"], device=device)
+        agent = Learner.from_state_dict(data["learner"], device=device)
     policy = ChunkPolicy(infer, prompt)
     try:
         if real and hasattr(env, "arm"):

@@ -1,5 +1,7 @@
 # 05 시연 데이터 수집
 
+[현장용 녹화 키 안내표](recording_keys.md) · [포트 자세와 파일럿 분석](16_integration.md)
+
 > 목적: π0.5 학습용 시연 100개(전체 80 + 정렬 전용 20)를 같은 조건에서 수집하고, 정렬 시작 표시·토크/전류 로그와 함께 검수·변환하는 절차를 정한다.
 > 12/15 수집 전 파일럿 5개로 녹화 래퍼, 실측 fps, 정렬 표시, 힘 임계 후보, 학습 파이프라인을 한 번에 확인한다(§7, §8).
 
@@ -43,7 +45,7 @@
 
 - **에피소드의 마지막 프레임 = 체결 완료 프레임**으로 쓴다(`docs/07` §4). 완전 체결을 확인한 보조자가 `1`을 눌러 성공으로 종료한다. 영상에서 마지막 프레임에 체결이 실제로 보이는지 확인한다.
 - 실패한 시연은 그 자리에서 `r`로 재녹화한다. 저장 후 실패를 알았으면 `edit_stage_meta --outcome failure`로 수정한다. QA에서 제외한다.
-- 정렬 전용 시연의 시작 조건 샘플 id는 `n`(메모)으로 남긴다.
+- 정렬 전용 시연의 시작 조건 샘플 ID는 녹화 후 `edit_stage_meta --note`로 남긴다.
 
 ## 3. 녹화 래퍼 (`rby1_resfit/data/record_with_stages.py`)
 
@@ -56,28 +58,26 @@
 |---|---|---|
 | `lerobot_record.make_robot_from_config` → `RecordingRby1`(Rby1 서브클래스) | `get_observation`이 읽은 **같은 SDK state**에서 26축 position, velocity, torque, current, gravity, target_position을 잡는다. 추가 gRPC 호출이 없다 | `LRR/rby1.py:538`(get_state 1회), `:550`(`_read_ee_observation(obs, state)` 항상 호출), `SDK/python/robot_state.cpp:695-699,707` |
 | `LeRobotDataset.add_frame / save_episode / clear_episode_buffer` | 프레임 인덱스 집계(lerobot과 동일 규칙), 에피소드별 JSON과 npz 저장, 재녹화 시 표시 폐기 | lerobot 0.5.1 `datasets/dataset_writer.py:179-180`(frame_index = buffer size, timestamp = frame_index/fps), `:130`(episode_index = total_episodes) |
-| `lerobot_record.init_keyboard_listener` | 터미널 리스너를 하나만 두고 보조자 키로 LeRobot의 `events`를 제어한다 | LeRobot 0.6.2의 터미널 리스너와 키 입력 충돌 방지 |
+| `lerobot_record.init_keyboard_listener` | 저장소에 포함된 LeRobot의 `TerminalKeyListener` 하나로 입력을 읽고 `apply_recording_control`로 방향키와 Esc를 처리한다 | LeRobot 0.6.2의 터미널 리스너와 키 입력 충돌 방지 |
 | `lerobot_record.record_loop` | 리셋과 녹화 구분, 시간 초과 판정, 빈 에피소드 저장 방지 | 녹화 호출에는 `dataset`이 있다 |
 
 - **record 루프 확인**: lerobot 0.5.1, 0.6.1, 0.7.1의 `scripts/lerobot_record.py`가 모두 같은 구조다. 순서는 `record_loop`(프레임마다 `get_observation` 1회 → `add_frame`), 리셋 `record_loop`(dataset 없음), 재녹화면 `clear_episode_buffer`, 아니면 `save_episode`다. 세 버전 모두 위 이름들을 `lerobot_record` 모듈로 import한다.
   - 플러그인(`lerobot-async-rby1`)이 쓰는 import(`lerobot.types`, `lerobot.utils.feature_utils`)로 보면 UPC의 lerobot은 0.5.1과 0.6.0 사이의 git 버전으로 추정된다. [추정] 정확한 버전은 파일럿 P0에서 확인한다.
   - 래퍼는 시작할 때 위 이름들이 있는지 검사하고, 없으면 녹화를 시작하지 않는다.
-- **보조자 키**(래퍼를 실행한 터미널)
+- **보조자 키**(래퍼를 실행한 터미널). 저장소 루트에서 `source ./env.sh`를 먼저 실행한다. LeRobot 기본 조작에 `a`, `1`, `0`만 추가했다.
 
 | 키 | 동작 |
 |---|---|
 | `a` | 정렬 시작 = 지금까지 저장된 마지막 프레임. 다시 누르면 덮어쓰고 알린다. 리셋 중 또는 마지막 프레임 후 0.5초 이상 지났으면 무시한다. 실장비 정렬 전용 모드에서는 이 키 이후 저장되는 첫 프레임을 0으로 둔다 |
-| `u` | 전체 모드 정렬 시작 표시 취소 |
 | `1` / `0` | 현재 녹화를 성공 / 실패로 끝낸다. 성공에는 정렬 시작 프레임과 후속 관측이 필요하다 |
-| `f` | 현재 녹화에 실패를 표시한다. 다시 눌러도 실패가 유지된다 |
-| `n` | 현재 또는 직전 에피소드 메모 입력(Enter로 끝). 메모 중에도 `q`는 녹화를 중단한다 |
-| `e` / `r` / `q` | 에피소드 또는 리셋 종료 / 재녹화 / 녹화 중단. `e`만 누르면 미판정으로 저장된다 |
-| `h` | 도움말 |
+| `→` / `n` | 현재 녹화 또는 리셋을 끝낸다. 성공 판정은 `1`로만 기록한다 |
+| `←` / `r` | 저장 전 현재 시연과 표시를 버리고 재녹화한다 |
+| `Esc` / `q` | 녹화 세션을 중단한다 |
 
 - 전체 모드에서 `a` 없이 저장된 에피소드는 **저장 직후 경고**(벨 포함)를 띄우고, 세션이 끝날 때 목록을 다시 출력한다.
-- 실장비 정렬 전용 모드는 `a` 입력 전에도 텔레옵으로 로봇을 조작한다. 이 준비 구간은 저장하지 않는다. 준비 시간도 `episode_time_s`에 포함된다. 리셋 구간이라면 `e`로 리셋을 마친 뒤 다음 녹화에서 `a`를 누른다. 모의 정렬 전용 모드만 첫 프레임을 자동 저장한다.
+- 실장비 정렬 전용 모드는 `a` 입력 전에도 텔레옵으로 로봇을 조작한다. 이 준비 구간은 저장하지 않는다. 준비 시간도 `episode_time_s`에 포함된다. 리셋 구간이라면 `→`로 리셋을 마친 뒤 다음 녹화에서 `a`를 누른다. 모의 정렬 전용 모드만 첫 프레임을 자동 저장한다.
 - `a`를 누르기 전에 정렬 전용 녹화를 끝내 저장할 프레임이 없으면 세션을 종료한다. 빈 데이터셋 폴더가 생겼으면 다음 세션은 다른 빈 경로에 시작한다.
-- `q`는 녹화 중단 키다. 로봇 비상정지는 장비 절차를 따른다.
+- `Esc`와 `q`는 녹화 중단 키다. 로봇 비상정지는 장비 절차를 따른다.
 - 시작 전에 거부하는 경우
   - `--dataset.single_task`가 config 지시문과 다를 때
   - `--dataset.fps`가 30이 아닐 때
@@ -95,10 +95,10 @@
 | 프레임 정합 | 5 에피소드 모두 parquet = npz = JSON 프레임 수. `frame_index`와 `timestamp`가 완전히 같음 |
 | 호출 빈도 | `get_observation`이 녹화 프레임마다 정확히 1회 |
 | 실측 fps | 29.9 Hz, 최대 간격 34 ms |
-| 키 | `a`/`f`/`n`/`e`/`r` 동작. 리셋 구간 `a` 거부, 재녹화 시 표시 폐기, `a` 누락 경고, 정렬 전용 자동 0, `--resume` 이어 녹화(에피소드 3, 4) |
+| 당시 키 | 정렬 표시 및 재녹화 동작. 리셋 구간 `a` 거부, 재녹화 시 표시 폐기, `a` 누락 경고, 정렬 전용 자동 0, `--resume` 이어 녹화(에피소드 3, 4) |
 | 입력 검증 | 기존 폴더, 지시문 불일치, 빈 시리얼을 모두 거부 |
 
-- 통합 후 LeRobot 0.6.2 모의 재검증에서 10프레임째 `q`는 중단, 30프레임 제한시간 경과는 시간 초과, `f` 후 `e`는 실패로 저장됐다. 준비 9프레임을 제외한 정렬 전용 시험에서 저장된 11프레임은 0부터 시작했고 Parquet과 NPZ 시간축이 같았다.
+- 통합 후 LeRobot 0.6.2 모의 재검증에서 10프레임째 `q`는 중단, 30프레임 제한시간 경과는 시간 초과로 저장됐다. 준비 9프레임을 제외한 정렬 전용 시험에서 저장된 11프레임은 0부터 시작했고 Parquet과 NPZ 시간축이 같았다.
 - 실로봇에서는 카메라 3대, 그리퍼 버스, 영상 인코딩 부하로 fps가 달라질 수 있다 → 파일럿 P2에서 확인한다.
 
 ## 4. 에피소드 메타데이터 (데이터셋 폴더 **밖**에 둔다)
@@ -159,7 +159,7 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
 | P2 | **실측 fps, 프레임 드롭** | `pilot_report` 1번. 녹화 로그에 `Record loop is running slower` 경고가 있는지 | 중앙 fps ≥ 29.5, 1.5배 간격 초과 0~1%, 경고 없음 | `docs/03` §4 |
 | P3 | **`get_observation` 호출 빈도** [미확인 해소] | `pilot_report` 1번 `obs_calls_per_frame` | `[1]`(녹화 프레임당 1회) | 이 표 |
 | P4 | **손목 카메라 회전 CLI 표기** [미확인 해소] | 녹화 시작 로그의 config 출력에서 `rotation`, `pilot_report --frames-out` PNG의 방향 | `rotation: ROTATE_90`으로 파싱되고, 영상이 똑바로 선 방향(480×640)이다 | 이 표 |
-| P5 | **터미널 키 조작** | ssh 터미널에서 모의 녹화 | `a`, `1`, `0`, `e`, `r`, `q`가 한 번씩만 적용된다 | 이 표 |
+| P5 | **터미널 키 조작** | ssh 터미널에서 모의 녹화 | `a`, `1`, `0`, `→`, `←`, `Esc`가 한 번씩만 적용된다 | 이 표 |
 | P6 | **정렬 시작 JSON과 영상 프레임 일치** | `pilot_report --frames-out`이 정렬 프레임 −15/0/+15의 left, front PNG를 만든다 | 0번 PNG에서 핸드오버가 끝났고(오른손 놓음, 왼손 쥠) 포트 앞이다. 어긋남 ≤ 15프레임 | 이 표, 어긋나면 키 누르는 시점을 보조자와 다시 맞춘다 |
 | P7 | **삽입 구간 토크·전류 분포** | `pilot_report` 3번(관절별 p50/p99/p99.9/max, 자유공간과 삽입 구간) | 후보 τ_th, i_th와 자유공간 잡음 대비 여유가 계산된다 | `docs/08` §4 표 "파일럿 후보" |
 | P8 | 손 B EE 속도 | `pilot_report` 4번 | 후보 v_port가 계산된다 | `docs/08` §4 표 |

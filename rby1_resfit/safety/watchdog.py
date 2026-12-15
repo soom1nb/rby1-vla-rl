@@ -28,7 +28,9 @@ def _monitor(address, site, heartbeat, tick, status, disarm, interrupt):
                     status.value = -2
                     break
                 if interrupt.is_set():
-                    status.value = -1
+                    status.value = (
+                        2  # operator interrupt, distinct from measured overload
+                    )
                     break
                 state = robot.get_state()
                 tau = np.asarray(state.torque)[10:24] - np.asarray(state.gravity)[10:24]
@@ -85,7 +87,7 @@ class Watchdog:
 
     def require(self):
         now = time.monotonic()
-        if self.status.value == -1 or self.interrupt.is_set():
+        if self.status.value in (-1, 2) or self.interrupt.is_set():
             raise Rejected("Operator stop or joint load limit exceeded")
         if (
             self.status.value != 1

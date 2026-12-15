@@ -23,11 +23,14 @@ from ..tools.sample_starts import StartCheck
 from ..tools.sample_starts import load as load_catalogue
 from .episode_runner import collect
 from .evaluation import BlindSchedule
+from .exchange import Exchange
 from .kinematics import ModelM, Port
 from .operator_keys import Operator
 from .pi05_client import ChunkPolicy, Pi05, wrist
 from .run import Mock, mock_setup
+from .session import BaseOnly
 from .stage_detector import Rule
+from .stages import stage_session
 
 
 def mock_state(model, seed):
@@ -110,8 +113,8 @@ def _equipment(args, model):
             raise ValueError("Do not mix mock and site assets")
         port, limits, policy, trainer = mock_state(model, args.seed)
         return port, limits, policy, trainer.learner, trainer, "mock-only", None, None
-    if not all((args.robot, args.safety, args.calibration, args.checkpoint)):
-        raise ValueError("Need --robot, --safety, --calibration and --checkpoint")
+    if not all((args.robot, args.safety, args.calibration)):
+        raise ValueError("Need --robot, --safety and --calibration")
     cfg = yaml.safe_load(args.robot.read_text())
     if cfg["insert_hand"] != "left" or cfg["dataset"]["fps"] != 30:
         raise Rejected("Require left insertion at 30 Hz")
@@ -119,18 +122,38 @@ def _equipment(args, model):
     if cfg["task_prompt"] != expected:
         raise Rejected("Stale site task. Check regrasp instruction before running.")
     port = Port.load(args.calibration)
+    policy_id = yaml.safe_load(args.safety.read_text())["checkpoint_id"]
+    if not policy_id or args.checkpoint_id and args.checkpoint_id != policy_id:
+        raise Rejected("Missing or mismatched frozen π0.5 ID")
+    site = Site.load(args.safety, port.id, policy_id, real=args.real)
+    if args.max_steps > site.max_steps:
+        raise Rejected("Requested duration exceeds approval")
+    if args.mode == "base_only" and not args.checkpoint:
+        infer = Pi05(args.host, args.port, site.timeout_ms, policy_id)
+        infer.ping()
+        return (
+            port,
+            site.limits,
+            ChunkPolicy(infer, expected),
+            BaseOnly(site),
+            None,
+            None,
+            site,
+            cfg,
+        )
+    if not args.checkpoint:
+        raise ValueError("Need --checkpoint for residual modes")
     data = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    if data["setup"][0] != policy_id:
+        raise Rejected("Wrong π0.5 policy")
     policy_id, cal_id = data["setup"]
     if data["synthetic"] is not False or cal_id != port.id or data["task"] != expected:
         raise Rejected("Wrong calibration, task or synthetic checkpoint")
-    site = Site.load(args.safety, cal_id, policy_id, real=args.real)
     if data.get("alignment_rule") != asdict(site.rule):
         raise Rejected(
             "Rebuild demonstrations and checkpoint with the site alignment rule"
         )
-    if args.max_steps > site.max_steps:
-        raise Rejected("Requested duration exceeds approval")
-    if args.real and args.mode == "train":
+    if args.real and args.mode == "train" and not args.learner:
         if not args.demos:
             raise ValueError("Training requires --demos for replay and updates")
         online = args.run / "online"
@@ -150,8 +173,13 @@ def _equipment(args, model):
             raise Rejected("Demonstration alignment rule differs from the site")
         agent = trainer.learner
     else:
-        trainer = None
+        trainer = data if args.learner else None
         agent = Learner.from_state_dict(data["learner"], device=args.device)
+        if args.mode == "zero" and (
+            agent.updates != 0
+            or any(torch.count_nonzero(v) for v in agent.actor[-1].parameters())
+        ):
+            raise Rejected("Zero requires an untrained actor with zero output")
     site.check_actor(agent.config)
     infer = Pi05(args.host, args.port, site.timeout_ms, policy_id)
     infer.ping()
@@ -171,7 +199,30 @@ def execute(args):
     args.run.mkdir(parents=True, exist_ok=True)
     with (args.run / ".session.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _execute(args)
+        if args.attempts < 1 or args.max_steps < 1 or args.seed < 0:
+            raise ValueError("Invalid attempt count, duration or seed")
+        if args.learner and (
+            not args.real
+            or args.mode not in ("train", "eval")
+            or args.demos
+            or args.full_task
+        ):
+            raise ValueError(
+                "Use --learner only for real alignment train/eval. Supply demos on the learner PC."
+            )
+        if args.mode == "zero" and (args.full_task or args.dry):
+            raise ValueError("Zero is a separate alignment stage")
+        if not (args.real or args.dry):
+            return _execute(args)
+        if not all((args.robot, args.safety, args.calibration)):
+            raise ValueError("Need --robot, --safety and --calibration")
+        if not args.checkpoint_id:
+            args.checkpoint_id = yaml.safe_load(args.safety.read_text())[
+                "checkpoint_id"
+            ]
+        with stage_session(args) as rows:
+            rows.extend(_execute(args))
+            return rows
 
 
 def _execute(args):
@@ -189,8 +240,6 @@ def _execute(args):
     if args.start_id and (not args.catalogue or blind):
         raise ValueError("Manual start selection requires a non-blind catalogue run")
 
-    if args.attempts < 1 or args.max_steps < 1 or args.seed < 0:
-        raise ValueError("Invalid attempt count, duration or seed")
     if args.mode == "train" and (args.full_task or args.dry):
         raise ValueError("Only alignment trials can train. Dry mode never trains.")
     if args.dry and (args.full_task or args.attempts != 1):
@@ -247,6 +296,7 @@ def _execute(args):
     if not site and not blind and folder.exists():
         raise FileExistsError("Use a new directory for each mock experiment")
     records = []
+    exchange = Exchange(args.learner, args.run / "cache") if args.learner else None
     with (
         connection as hw,
         Operator(full_task=args.full_task) if args.real else nullcontext() as keys,
@@ -275,6 +325,10 @@ def _execute(args):
                 raise ValueError(
                     "Unscored prior episode. Review evidence before resuming."
                 )
+        frozen = None
+        if exchange:
+            online = args.run / "online"
+            online.mkdir(exist_ok=True)
         for index in range(start, start + args.attempts):
             if schedule and index > len(schedule.rows):
                 break
@@ -282,7 +336,32 @@ def _execute(args):
             out = folder / f"{name}.npz"
             if out.exists() or out.is_symlink() or index > 999999:
                 raise FileExistsError(out)
-            mode = trainer.mode if args.mode == "train" else args.mode
+            snapshot = None
+            if exchange:
+                received = frozen or exchange.receive(
+                    online,
+                    trainer,
+                    abort=lambda: keys.abort,
+                    max_lag=0 if args.mode == "eval" else 1,
+                )
+                if received is None:
+                    break
+                snapshot, path = received
+                agent = Learner.from_state_dict(snapshot["learner"], device=args.device)
+                site.check_actor(agent.config)
+                if args.mode == "eval":
+                    frozen = received
+                    mode = "eval"
+                else:
+                    mode = (
+                        "warmup"
+                        if snapshot["steps"] < snapshot["schedule"]["learning_starts"]
+                        else "explore"
+                    )
+            else:
+                mode = trainer.mode if args.mode == "train" else args.mode
+            if mode == "zero":
+                mode = "eval"
             seed = args.seed + index - 1
             ref = None
             if schedule:
@@ -319,13 +398,22 @@ def _execute(args):
             trial = {
                 "id": name,
                 "seed": seed,
-                "mode": "blind" if schedule else mode,
+                "mode": "blind"
+                if schedule
+                else ("zero" if args.mode == "zero" else mode),
                 "full_task": args.full_task,
                 "mock": not site,
                 "checkpoint_id": policy_id,
                 "calibration_id": port.id,
                 "actor_version": agent.updates,
             }
+            if snapshot:
+                trial.update(
+                    snapshot=path.name,
+                    learner_id=snapshot["run_id"],
+                    actor_hash=digest(path),
+                    lag=0 if frozen else index - 1 - snapshot["episodes"],
+                )
             if schedule:
                 trial.update(
                     {
@@ -371,6 +459,7 @@ def _execute(args):
                             full_task=args.full_task,
                             start_check=start_check,
                             video=video,
+                            zero_required=args.mode == "zero",
                         )
                     finally:
                         env.stop()
@@ -385,11 +474,21 @@ def _execute(args):
                     trial.update(
                         result=int(ep.reward[-1]),
                         steps=len(ep),
+                        max_residual_q=float(
+                            np.max(np.abs(ep.action[:, 7:14] - ep.base[:-1, 7:14]))
+                        )
+                        if not blind
+                        else None,
                         failure=ep.failure_code,
                         alignment_step=getattr(env, "alignment_step", 0),
                     )
             finally:
                 if args.real:
+                    trial["safety_stop"] = (
+                        env.safety_stop
+                        or keys.decision == "F8"
+                        or trial.get("failure") == "F8"
+                    )
                     np.savez_compressed(
                         trial_dir / "timing.npz", trace=np.asarray(env.trace)
                     )
@@ -402,7 +501,9 @@ def _execute(args):
             records.append(trial)
             if ep is not None:
                 ep.save(out)
-                if args.mode == "train":
+                if exchange and not frozen:
+                    exchange.sync(folder, "online")
+                elif args.mode == "train":
                     metrics = trainer.add(ep)
                     trainer.history.append((out.name, digest(out)))
                     ckpt = (
@@ -419,10 +520,16 @@ def _execute(args):
                         metrics=metrics,
                     )
             (trial_dir / "summary.json").write_text(json.dumps(trial, indent=2))
+            if frozen and ep is not None:
+                exchange.publish_scores(args.run, snapshot["run_id"])
             if schedule:
                 schedule.record(trial)
             print(json.dumps(trial), flush=True)
-            if (keys and keys.abort) or (ep is not None and ep.failure_code == "F8"):
+            if (
+                (keys and keys.abort)
+                or trial.get("safety_stop")
+                or (ep is not None and ep.failure_code == "F8")
+            ):
                 break
     return records
 
@@ -439,12 +546,23 @@ def parser():
         "--dry", action="store_true", help="device observations only, no writes"
     )
     p.add_argument(
-        "--mode", choices=("base_only", "train", "eval", "blind"), required=True
+        "--mode", choices=("base_only", "zero", "train", "eval", "blind"), required=True
     )
     p.add_argument(
         "--full-task",
         action="store_true",
         help="evaluation only, left-right-left transfer",
+    )
+    p.add_argument(
+        "--stage-log",
+        type=Path,
+        help="Shared physical bring-up log for this experiment",
+    )
+    p.add_argument(
+        "--checkpoint-id", help="Expected frozen π0.5 server ID (defaults to site file)"
+    )
+    p.add_argument(
+        "--learner", help="Separate learner folder, local or user@host:/absolute/path"
     )
     p.add_argument("--attempts", type=int, default=1)
     p.add_argument("--catalogue", type=Path, help="Reviewed manual reset references")

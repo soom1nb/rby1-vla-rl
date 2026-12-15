@@ -19,7 +19,8 @@ class Operator:
         with self.changed:
             if key in ("q", "s", "x"):
                 self.abort |= key in ("q", "s")
-                self.decision = "x" if key != "s" else "F8"
+                if self.decision != "F8":
+                    self.decision = "F8" if key == "s" else "x"
                 self.phase = "done"
                 if self.interrupt is not None:
                     self.interrupt.set()
@@ -45,9 +46,11 @@ class Operator:
             self.changed.wait_for(lambda: self.phase != "reset")
             return self.phase == "running"
 
-    def finish(self):
+    def finish(self, *, stopped=False):
         # Only wait for the failure type once the environment is stopped.
         with self.changed:
+            if stopped:
+                self.decision, self.phase = "F8", "done"
             if self.phase == "code":
                 print(
                     f"Stopped. Failure code {self.codes[0]}..8 or x to discard",

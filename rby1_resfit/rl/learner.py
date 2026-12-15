@@ -40,22 +40,37 @@ class LearnerConfig:
     warmup_scale: float = 0.5
 
     def __post_init__(self):
-        sizes = (self.hidden_dim, self.embed_dim, self.ensemble_size, self.subset_size, self.policy_delay)
-        if any(type(size) is not int or size < 1 for size in sizes) or self.embed_dim % 4:
+        sizes = (
+            self.hidden_dim,
+            self.embed_dim,
+            self.ensemble_size,
+            self.subset_size,
+            self.policy_delay,
+        )
+        if (
+            any(type(size) is not int or size < 1 for size in sizes)
+            or self.embed_dim % 4
+        ):
             raise ValueError("Expected positive sizes and embed_dim divisible by four")
         if not 0 <= self.gamma <= 1 or not 0 < self.tau <= 1:
             raise ValueError("Expected gamma in [0, 1] and tau in (0, 1]")
         if self.subset_size > self.ensemble_size:
             raise ValueError("Target subset exceeds the critic ensemble")
-        if any(not isfinite(x) or x <= 0 for x in (self.actor_lr, self.critic_lr, self.clip_q)):
+        if any(
+            not isfinite(x) or x <= 0
+            for x in (self.actor_lr, self.critic_lr, self.clip_q)
+        ):
             raise ValueError("Learning rates and clip_q must be positive and finite")
         if any(
-            not isfinite(x) or x < 0 for x in (self.target_noise, self.noise_clip, self.exploration_noise)
+            not isfinite(x) or x < 0
+            for x in (self.target_noise, self.noise_clip, self.exploration_noise)
         ):
             raise ValueError("Noise parameters must be finite and nonnegative")
         scale = finite_array(self.action_scale, (3,), "action_scale")
         if (scale <= 0).any() or not 0 <= self.warmup_scale <= 1:
-            raise ValueError("Expected positive XYZ scales and a warmup fraction in [0, 1]")
+            raise ValueError(
+                "Expected positive XYZ scales and a warmup fraction in [0, 1]"
+            )
         object.__setattr__(self, "action_scale", tuple(map(float, self.action_scale)))
 
 
@@ -73,8 +88,13 @@ class Statistics:
     def __post_init__(self):
         for f in fields(self):
             name = f.name
-            arr = finite_array(getattr(self, name), (6,) if name.startswith("pose") else (16,), name)
-            if name in ("state_std", "action_half_range", "pose_std") and (arr <= 0).any():
+            arr = finite_array(
+                getattr(self, name), (6,) if name.startswith("pose") else (16,), name
+            )
+            if (
+                name in ("state_std", "action_half_range", "pose_std")
+                and (arr <= 0).any()
+            ):
                 raise ValueError(f"{name} must be positive")
             object.__setattr__(self, name, tuple(arr.tolist()))
 
@@ -92,7 +112,9 @@ class Statistics:
             poses.append(ep.pose_error[:-1])
             actions.extend((ep.action, ep.base[:-1]))
         if len(setups) != 1:
-            raise ValueError("Expected demonstrations from a single checkpoint and calibration")
+            raise ValueError(
+                "Expected demonstrations from a single checkpoint and calibration"
+            )
         s = np.concatenate(states).astype(np.float64)
         a = np.concatenate(actions).astype(np.float64)
         p = np.concatenate(poses).astype(np.float64)
@@ -150,7 +172,9 @@ class _Vision(nn.Module):
     def __init__(self, width: int):
         super().__init__()
         self.patchify = nn.Sequential(
-            nn.Conv2d(3, width, 8, stride=4), nn.ReLU(), nn.Conv2d(width, width, 3, stride=2)
+            nn.Conv2d(3, width, 8, stride=4),
+            nn.ReLU(),
+            nn.Conv2d(width, width, 3, stride=2),
         )
         self.position = nn.Parameter(torch.randn(1, 9 * 9, width) * 0.02)
         self.block = nn.TransformerEncoderLayer(
@@ -200,7 +224,9 @@ class _Critics(nn.Module):
             nn.Linear(inputs + 7, cfg.embed_dim), nn.LayerNorm(cfg.embed_dim), nn.SiLU()
         )
         width = cfg.embed_dim + inputs - self.skip + 7
-        self.heads = nn.ModuleList(_mlp(width, cfg.hidden_dim, 1) for _ in range(cfg.ensemble_size))
+        self.heads = nn.ModuleList(
+            _mlp(width, cfg.hidden_dim, 1) for _ in range(cfg.ensemble_size)
+        )
 
     def forward(self, features: Tensor, left_command: Tensor, indices=None) -> Tensor:
         z = torch.cat([features, left_command], dim=-1)
@@ -219,12 +245,22 @@ def _polyak(source: nn.Module, target: nn.Module, tau: float) -> None:
 class Learner:
     """One update equals one critic step. The caller controls UTD and replay."""
 
-    def __init__(self, config: LearnerConfig, device: str = "cpu", stats: Statistics | None = None):
+    def __init__(
+        self,
+        config: LearnerConfig,
+        device: str = "cpu",
+        stats: Statistics | None = None,
+        *,
+        inference_only=False,
+    ):
         self.config = config
         self.device = torch.device(device)
+        self.inference_only = inference_only
         self.updates = self.warmup_updates = 0
         self._set_stats(stats if stats is not None else Statistics())
-        self._scale = torch.tensor(config.action_scale, dtype=torch.float32, device=self.device)
+        self._scale = torch.tensor(
+            config.action_scale, dtype=torch.float32, device=self.device
+        )
         # Wrist embedding + standardized state + standardized pose error
         # + the frozen policy's current absolute command, normalized.
         inputs = config.embed_dim + 16 + 6 + 16
@@ -232,27 +268,37 @@ class Learner:
         self.actor = _mlp(inputs, config.hidden_dim, 3).to(self.device)
         nn.init.zeros_(self.actor[-1].weight)
         nn.init.zeros_(self.actor[-1].bias)
+        if inference_only:
+            self.actor.eval()
+            self.encoder.eval()
+            return
         self.critics = _Critics(inputs, config).to(self.device)
         self.target_actor = deepcopy(self.actor).requires_grad_(False).eval()
         self.target_critics = deepcopy(self.critics).requires_grad_(False).eval()
         self.target_encoder = deepcopy(self.encoder).requires_grad_(False).eval()
         self.actor_opt = torch.optim.Adam(self.actor.parameters(), lr=config.actor_lr)
         self.critic_opt = torch.optim.Adam(
-            chain(self.critics.parameters(), self.encoder.parameters()), lr=config.critic_lr
+            chain(self.critics.parameters(), self.encoder.parameters()),
+            lr=config.critic_lr,
         )
 
     def _set_stats(self, stats: Statistics) -> None:
         self.stats = stats
         self._norm = {
-            k: torch.tensor(v, dtype=torch.float32, device=self.device) for k, v in asdict(stats).items()
+            k: torch.tensor(v, dtype=torch.float32, device=self.device)
+            for k, v in asdict(stats).items()
         }
 
     def _normalize_action(self, command: Tensor) -> Tensor:
-        return ((command - self._norm["action_center"]) / self._norm["action_half_range"]).clamp(-1, 1)
+        return (
+            (command - self._norm["action_center"]) / self._norm["action_half_range"]
+        ).clamp(-1, 1)
 
     def _tensor(self, data, shape: tuple, name: str) -> Tensor:
         values = finite_array(data, shape, name)
-        return torch.as_tensor(np.require(values, requirements=["C", "W"]), device=self.device)
+        return torch.as_tensor(
+            np.require(values, requirements=["C", "W"]), device=self.device
+        )
 
     def _features(
         self,
@@ -267,14 +313,21 @@ class Learner:
         shape = (len(state), *OBS_SHAPES["images"])
         if images.shape != shape or images.dtype != np.uint8:
             raise ValueError(f"Expected uint8 left wrist RGB {shape}")
-        pixels = torch.as_tensor(np.require(images, requirements=["C", "W"]), device=self.device)
+        pixels = torch.as_tensor(
+            np.require(images, requirements=["C", "W"]), device=self.device
+        )
         encoder = self.target_encoder if target else self.encoder
         normalized = (state - self._norm["state_mean"]) / self._norm["state_std"]
         pose = (pose - self._norm["pose_mean"]) / self._norm["pose_std"]
-        return torch.cat([encoder(pixels, augment), normalized, pose, self._normalize_action(base)], dim=1)
+        return torch.cat(
+            [encoder(pixels, augment), normalized, pose, self._normalize_action(base)],
+            dim=1,
+        )
 
     @torch.inference_mode()
-    def act(self, state, base, images, pose_error, jpinv, rotation, *, mode="eval", rng=None):
+    def act(
+        self, state, base, images, pose_error, jpinv, rotation, *, mode="eval", rng=None
+    ):
         """Return (proposed 16D command, XYZ in metres). The caller gates insertion.
 
         Store the post-safety command in Episode.action. No command is sent here.
@@ -297,10 +350,14 @@ class Learner:
             unit = self.actor(x).tanh()[0].cpu().numpy()
             if mode == "explore":
                 unit = unit + rng.normal(0, cfg.exploration_noise, size=3)
-        dx = np.clip(unit, -1.0, 1.0).astype(np.float32) * np.asarray(cfg.action_scale, np.float32)
+        dx = np.clip(unit, -1.0, 1.0).astype(np.float32) * np.asarray(
+            cfg.action_scale, np.float32
+        )
         return compose_action(base, jpinv, rotation, dx, cfg.clip_q), dx
 
-    def _policy_action(self, x: Tensor, base: Tensor, jpinv: Tensor, rotation: Tensor, *, target=False):
+    def _policy_action(
+        self, x: Tensor, base: Tensor, jpinv: Tensor, rotation: Tensor, *, target=False
+    ):
         policy = self.target_actor if target else self.actor
         unit = policy(x).tanh()
         if target and self.config.target_noise:
@@ -331,12 +388,18 @@ class Learner:
     def _target(self, batch: dict, reward: Tensor, discount: Tensor) -> Tensor:
         inputs = self._inputs(batch, len(reward), "next_")
         left, _, _ = self._policy_action(*inputs, target=True)
-        subset = torch.randperm(self.config.ensemble_size)[: self.config.subset_size].tolist()
+        subset = torch.randperm(self.config.ensemble_size)[
+            : self.config.subset_size
+        ].tolist()
         q = self.target_critics(inputs[0], left, subset)
         return reward + discount * q.amin(dim=0)
 
-    def update(self, batch: dict[str, np.ndarray], critic_only: bool = False) -> dict[str, float]:
+    def update(
+        self, batch: dict[str, np.ndarray], critic_only: bool = False
+    ) -> dict[str, float]:
         """All heads regress actual left commands. Only the critic trains the encoder."""
+        if self.inference_only:
+            raise RuntimeError("Cannot train an inference snapshot")
         n = len(batch["state"])
         if not n:
             raise ValueError("Empty batch")
@@ -352,7 +415,9 @@ class Learner:
         self.critic_opt.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(
-            chain(self.critics.parameters(), self.encoder.parameters()), 1.0, error_if_nonfinite=True
+            chain(self.critics.parameters(), self.encoder.parameters()),
+            1.0,
+            error_if_nonfinite=True,
         )
         self.critic_opt.step()
         _polyak(self.critics, self.target_critics, self.config.tau)
@@ -374,7 +439,9 @@ class Learner:
             actor_loss = -self.critics(x, left).mean()
             self.actor_opt.zero_grad(set_to_none=True)
             actor_loss.backward(inputs=tuple(self.actor.parameters()))
-            nn.utils.clip_grad_norm_(self.actor.parameters(), 1.0, error_if_nonfinite=True)
+            nn.utils.clip_grad_norm_(
+                self.actor.parameters(), 1.0, error_if_nonfinite=True
+            )
             self.actor_opt.step()
             _polyak(self.actor, self.target_actor, self.config.tau)
             dx = dx.detach().abs()
@@ -384,7 +451,9 @@ class Learner:
                 saturation=((dx / self._scale) > 0.95).float().mean().item(),
                 clip_q_count=float((raw_dq > self.config.clip_q).sum().item()),
             )
-            for axis, mean, maximum in zip("xyz", dx.mean(0).tolist(), dx.amax(0).tolist(), strict=True):
+            for axis, mean, maximum in zip(
+                "xyz", dx.mean(0).tolist(), dx.amax(0).tolist(), strict=True
+            ):
                 metrics[f"dx_{axis}_mean"] = mean
                 metrics[f"dx_{axis}_max"] = maximum
             for i, value in enumerate(raw_dq.amax(0).tolist()):
@@ -416,7 +485,9 @@ class Learner:
             raise ValueError("Learner config differs from checkpoint")
         if set(data["stats"]) != {f.name for f in fields(Statistics)}:
             # Never fall back to identity pose scaling for an older checkpoint.
-            raise ValueError("Checkpoint normalization format differs. Retrain from the demos")
+            raise ValueError(
+                "Checkpoint normalization format differs. Retrain from the demos"
+            )
         self._set_stats(Statistics(**data["stats"]))
         for key in self._checkpoint_keys:
             getattr(self, key).load_state_dict(data[key])
@@ -425,6 +496,41 @@ class Learner:
 
     @classmethod
     def from_state_dict(cls, data: dict, device: str = "cpu") -> "Learner":
+        if data.get("actor_only"):
+            return cls.from_actor_state(data, device)
         learner = cls(LearnerConfig(**data["config"]), device)
         learner.load_state_dict(data)
+        return learner
+
+    def actor_state_dict(self) -> dict:
+        """What the executor needs to act: about 7 MB instead of the full learner."""
+        return {
+            "actor_only": True,
+            "config": asdict(self.config),
+            "stats": asdict(self.stats),
+            "updates": self.updates,
+            "warmup_updates": self.warmup_updates,
+            "actor": self.actor.state_dict(),
+            "encoder": self.encoder.state_dict(),
+        }
+
+    @classmethod
+    def from_actor_state(cls, data: dict, device: str = "cpu") -> "Learner":
+        if set(data["stats"]) != {f.name for f in fields(Statistics)}:
+            raise ValueError(
+                "Checkpoint normalization format differs. Retrain from the demos"
+            )
+        learner = cls(
+            LearnerConfig(**data["config"]),
+            device,
+            Statistics(**data["stats"]),
+            inference_only=True,
+        )
+        learner.actor.load_state_dict(data["actor"])
+        learner.encoder.load_state_dict(data["encoder"])
+        learner.updates, learner.warmup_updates = (
+            int(data["updates"]),
+            int(data["warmup_updates"]),
+        )
+        learner.inference_only = True
         return learner

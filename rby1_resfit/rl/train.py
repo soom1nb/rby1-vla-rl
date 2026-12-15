@@ -36,11 +36,15 @@ class Schedule:
             or self.batch_size % 2
             or self.learning_starts > self.capacity
         ):
-            raise ValueError("Need even positive batch, valid capacity, horizon and UTD")
+            raise ValueError(
+                "Need even positive batch, valid capacity, horizon and UTD"
+            )
 
 
 class Trainer:
-    def __init__(self, demos, config, schedule, *, seed=0, device="cpu", synthetic=False):
+    def __init__(
+        self, demos, config, schedule, *, seed=0, device="cpu", synthetic=False
+    ):
         self.schedule = schedule
         self.synthetic = synthetic
         self.rng = np.random.default_rng(seed)
@@ -97,7 +101,9 @@ class Trainer:
         totals, counts = {}, {}
         for step in range(warmup + updates):
             batch = mixed_batch(self.demos, self.online, cfg.batch_size, self.rng)
-            for key, value in self.learner.update(batch, critic_only=step < warmup).items():
+            for key, value in self.learner.update(
+                batch, critic_only=step < warmup
+            ).items():
                 if not np.isfinite(value):
                     raise FloatingPointError(key)
                 totals[key] = totals.get(key, 0.0) + value
@@ -108,7 +114,11 @@ class Trainer:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         revision = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=CONFIG.parent, capture_output=True, text=True, check=False
+            ["git", "rev-parse", "HEAD"],
+            cwd=CONFIG.parent,
+            capture_output=True,
+            text=True,
+            check=False,
         ).stdout.strip()
         # No live objects or pickle-only Python classes in the checkpoint.
         data = {
@@ -124,7 +134,9 @@ class Trainer:
             "alignment_rule": self.alignment_rule,
             "rng": json.dumps(self.rng.bit_generator.state),
             "torch_rng": torch.random.get_rng_state(),
-            "cuda_rng": torch.cuda.get_rng_state_all() if self.learner.device.type == "cuda" else [],
+            "cuda_rng": torch.cuda.get_rng_state_all()
+            if self.learner.device.type == "cuda"
+            else [],
         }
         with NamedTemporaryFile(dir=path.parent) as tmp:
             torch.save(data, tmp)
@@ -137,11 +149,15 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="cpu"):
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(output)
+def prepare(
+    demos, online, *, resume=None, config=CONFIG, seed=0, device="cpu", synthetic=False
+):
+    """Trainer from immutable demos and an optional checkpoint. Returns (trainer, demo_hash, history)."""
     settings = yaml.safe_load(config.read_text())
-    cfg, schedule = LearnerConfig(**settings["learner"]), Schedule(**settings["training"])
+    cfg, schedule = (
+        LearnerConfig(**settings["learner"]),
+        Schedule(**settings["training"]),
+    )
     manifest = demos / "manifest.json"
     data = json.loads(manifest.read_text())
     items = data["episodes"]
@@ -157,7 +173,9 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
                 raise ValueError(f"Demo length or ID mismatch: {p}")
             yield ep
 
-    trainer = Trainer(approved(), cfg, schedule, seed=seed, device=device)
+    trainer = Trainer(
+        approved(), cfg, schedule, seed=seed, device=device, synthetic=synthetic
+    )
     trainer.task = data["task"]
     trainer.alignment_rule = data.get("alignment_rule")
     if trainer.demos.setup != (data["checkpoint_id"], data["calibration_id"]):
@@ -168,7 +186,9 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
     if resume:
         ckpt = torch.load(resume, weights_only=True, map_location="cpu")
         if (
-            ckpt["synthetic"]
+            ckpt["synthetic"] != synthetic
+            or ckpt.get("alignment_rule") != trainer.alignment_rule
+            or ckpt["task"] != trainer.task
             or ckpt["demo_hash"] != demo_hash
             or ckpt["schedule"] != asdict(schedule)
             or ckpt["setup"] != trainer.demos.setup
@@ -180,24 +200,46 @@ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="
         if device.startswith("cuda") and ckpt["cuda_rng"]:
             torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
         previous = ckpt["history"]
+    return trainer, demo_hash, previous
+
+
+def ingest(trainer, path, index, previous, *, numbered=False):
+    """Add online file `index`. Files already in the checkpoint history only refill replay."""
+    record = (path.name, digest(path))
+    restore = index < len(previous)
+    if restore and previous[index] != record:
+        raise ValueError(f"Episode order or content changed at {path.name}")
+    ep = Episode.load(path)
+    if numbered and (ep.episode_id != path.stem or path.name != f"{index + 1:06d}.npz"):
+        raise ValueError("Wrong online episode number")
+    metrics = trainer.add(ep, replay_only=restore)
+    trainer.history.append(record)
+    return ep, metrics, restore
+
+
+def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="cpu"):
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    trainer, demo_hash, previous = prepare(
+        demos, online, resume=resume, config=config, seed=seed, device=device
+    )
     files = sorted(online.glob("*.npz"))
     if len(files) < len(previous):
         raise ValueError("Online episodes needed to resume are missing")
     for i, p in enumerate(files):
-        record = (p.name, digest(p))
-        restore = i < len(previous)
-        if restore and previous[i] != record:
-            raise ValueError(f"Episode order or content changed at {p.name}")
-        ep = Episode.load(p)
-        metrics = trainer.add(ep, replay_only=restore)
-        trainer.history.append(record)
+        ep, metrics, restore = ingest(trainer, p, i, previous)
         if not restore:
             if (i + 1) % 10 == 0 and i + 1 < len(files):
-                trainer.save(output.with_name(f"{output.stem}.ep{i + 1:06d}.pt"), demo_hash)
+                trainer.save(
+                    output.with_name(f"{output.stem}.ep{i + 1:06d}.pt"), demo_hash
+                )
             print(
                 json.dumps(
                     dict(
-                        episode=ep.episode_id, steps=trainer.steps, updates=trainer.learner.updates, **metrics
+                        episode=ep.episode_id,
+                        steps=trainer.steps,
+                        updates=trainer.learner.updates,
+                        **metrics,
                     )
                 ),
                 flush=True,
@@ -217,7 +259,9 @@ def main():
     trainer = train(**vars(parser.parse_args()))
     if not trainer.learner.updates:
         print("Initialization only. No RL updates yet.")
-    print(f"Saved version {trainer.learner.updates}, next collection mode {trainer.mode}")
+    print(
+        f"Saved version {trainer.learner.updates}, next collection mode {trainer.mode}"
+    )
 
 
 if __name__ == "__main__":

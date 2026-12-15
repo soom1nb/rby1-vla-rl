@@ -7,7 +7,7 @@ from contextlib import ExitStack, contextmanager
 import numpy as np
 
 from ..data.record_with_stages import cameras_arg
-from ..executor.episode_runner import EndAttempt, Observation
+from ..executor.episode_runner import EndAttempt, Invalidated, Observation
 from ..executor.kinematics import finite
 from ..safety.checks import Rejected, SystemFault
 from ..tools.record_pairs import connect_reader
@@ -188,6 +188,7 @@ class Live:
         self.stream = self.previous = self.obs = None
         self.last_send = -np.inf
         self.stopped = False
+        self.safety_stop = False
         self.trace = []
 
     def arm(self, cfg):
@@ -199,6 +200,8 @@ class Live:
         self.watchdog.require()
 
     def watchdog_active(self):
+        if self.keys.decision == "x" and self.watchdog.status.value != -1:
+            raise Invalidated()
         self.watchdog.require()
         return not self.stopped
 
@@ -246,6 +249,8 @@ class Live:
             self.watchdog.require()
         except Rejected as exc:
             raise SystemFault("Partial arm/gripper write") from exc
+        if self.keys.decision in ("x", "F8") or self.stopped:
+            raise SystemFault("Interrupted before gripper write")
         h.bus.group_sync_write_send_position(list(enumerate(enc.tolist())))
         self.previous = command.copy()
         before = self.obs
@@ -278,4 +283,9 @@ class Live:
                     if not self.hw.robot.cancel_control():
                         raise SystemFault("SDK did not confirm control cancellation")
         finally:
-            self.watchdog.close()
+            try:
+                self.watchdog.close()
+            finally:
+                self.safety_stop |= (
+                    self.watchdog.status.value == -1 or self.keys.decision == "F8"
+                )
