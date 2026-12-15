@@ -3,8 +3,8 @@
 python -m rby1_resfit.data.unify_task --source DIR [--meta-dir DIR] --output NEW
 
 The converter needs total_tasks == 1 (third_party/lerobot_conversion/convert_v3_to_v2.py:155).
-Nothing under --source or --meta-dir changes. NEW and NEW_resfit_meta hold hard links (copies
-across file systems) except the prompt fields: meta/tasks.parquet, info.json total_tasks, the
+Nothing under --source or --meta-dir changes. NEW holds hard links (copies across file systems)
+and NEW_resfit_meta holds copies, except for the prompt fields: meta/tasks.parquet, info.json total_tasks, the
 episodes' tasks, every frame's task_index, and the sidecar task of each episode recorded with a
 legacy prompt and task_order final. Other sidecars keep their prompt, so QA still excludes them.
 Then run QA and the converter on NEW as usual.
@@ -35,6 +35,8 @@ def _link(src, dst):
 def _replace_column(path: Path, name: str, value) -> None:
     table = pq.read_table(path)
     i = table.schema.get_field_index(name)
+    if i < 0:
+        raise KeyError(f"{path}: no {name} column")
     field = table.schema.field(i)
     table = table.set_column(i, field, pa.array([value] * len(table), type=field.type))
     path.unlink()  # a hard link: writing through it would change the source
@@ -76,7 +78,7 @@ def unify(source: Path, output: Path, meta_dir: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".unifying-") as tmp:
         root, meta_copy = Path(tmp) / "root", Path(tmp) / "meta"
         shutil.copytree(source, root, copy_function=_link)
-        shutil.copytree(folder, meta_copy, copy_function=_link)
+        shutil.copytree(folder, meta_copy)  # real copies: later sidecar edits never reach the source
         (root / "meta/tasks.parquet").unlink(missing_ok=True)
         pd.DataFrame({"task_index": [0]}, index=pd.Index([final], name="task")).to_parquet(root / "meta/tasks.parquet")
         _write(root / "meta/info.json", json.dumps(dict(info, total_tasks=1), indent=4) + "\n")

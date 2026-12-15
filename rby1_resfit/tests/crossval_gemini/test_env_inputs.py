@@ -40,7 +40,7 @@ class CameraTime(unittest.TestCase):
 
     def test_missing_stamp_refuses(self):
         now = time.perf_counter()
-        for stamps in ([now, now, None], [now, now]):
+        for stamps in ([now, now, None], [now, now], [now, now, float("nan")]):
             with self.subTest(stamps=stamps), self.assertRaises(SystemFault):
                 self.env(stamps)._camera_time()
 

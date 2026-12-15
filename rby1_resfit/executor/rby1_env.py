@@ -114,7 +114,7 @@ class Rby1Env:
     def _camera_time(self) -> float:
         """Monotonic capture time of the oldest camera frame (G-03). The cameras stamp perf_counter."""
         stamps = [getattr(cam, "latest_timestamp", None) for cam in self.robot.cameras.values()]
-        if len(stamps) != len(CAMERAS) or any(not isinstance(t, float) for t in stamps):
+        if len(stamps) != len(CAMERAS) or any(not isinstance(t, float) or not np.isfinite(t) for t in stamps):
             raise SystemFault("camera frame capture time unavailable")
         return self.clock() - (time.perf_counter() - min(stamps))
 

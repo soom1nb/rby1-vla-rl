@@ -297,12 +297,10 @@ def reset(ctx: Context) -> str:
         else:
             ctx.say("[run] 리셋 3/3: 리더암을 같은 자세로 맞춘 뒤 텔레옵")
             result = ctx.env.teleop_until_start(ctx.teleop, ctx.model, s.limits, step=s.reset.teleop_step)
-    except SystemFault as exc:
-        _halt(ctx)
-        ctx.say(f"[run] 리셋 중 시스템 오류: {exc}. 정지했다. t로 다시 시도한다")
     except Exception as exc:  # noqa: BLE001 - ADR-040: stop, report, wait for the operator
-        _halt(ctx)
-        ctx.say(f"[run] 리셋 중 예상하지 못한 오류: {type(exc).__name__}: {exc}. 정지했다. t로 다시 시도한다")
+        kind = "시스템 오류" if isinstance(exc, SystemFault) else "예상하지 못한 오류"
+        done = "정지했다" if _halt(ctx) is None else "정지 명령이 실패했다. 팔이 멈췄는지 직접 확인한다"
+        ctx.say(f"[run] 리셋 중 {kind}: {type(exc).__name__}: {exc}. {done}. t로 다시 시도한다")
     finally:
         if _disarm(ctx) is not None:
             result = "stop"
@@ -428,8 +426,7 @@ def attempt(ctx: Context, spec: Spec):
                     video=video,
                 )
         finally:
-            stop_error, dog_error = _halt(ctx), _disarm(ctx)  # both always run
-            halted = stop_error or dog_error
+            halted = "; ".join(e for e in (_halt(ctx), _disarm(ctx)) if e) or None  # both always run
         record["result"] = "x" if ep is None else ""
         if ep is None:
             record["reason"] = "operator x/q"
@@ -458,6 +455,8 @@ def attempt(ctx: Context, spec: Spec):
         record.update(result="x", reason=f"error: {type(exc).__name__}: {exc}", system_fault=True)
     if halted and record.get("result") not in ("x", "not_started"):
         ep = None  # the stop or its watchdog could not be confirmed: the robot state is unknown
+        for key in ("failure_code", "f8_reason"):
+            record.pop(key, None)
         record.update(result="x", reason=halted, system_fault=True)
     elif halted:
         record["stop_error"] = halted
@@ -589,9 +588,14 @@ def run_dry(ctx: Context) -> dict:
             if ctx.operator.stopped:
                 stop_checked = True
                 ctx.say("[dry] s 입력 확인")
+                ctx.operator.begin()  # before re-arming: an s during the re-arm reaches the new watchdog
                 if armed:
-                    stops.append(_watchdog_stop(ctx))
-                ctx.operator.begin()
+                    try:
+                        stops.append(_watchdog_stop(ctx))
+                    except Exception as exc:  # noqa: BLE001 - no watchdog again: dry fails and stops here
+                        stops.append(False)
+                        events[f"system: {type(exc).__name__}: {exc}"] += 1
+                        break
             try:
                 if ctx.env.watchdog is not None:
                     try:

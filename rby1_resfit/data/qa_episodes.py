@@ -171,7 +171,7 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
         try:
             meta = json.loads((folder / f"episodes/episode_{i:06d}.json").read_text())
             if isinstance(meta, dict):
-                entry.update(recorded_task=meta.get("task"), task_order=meta.get("task_order"))
+                entry.update(recorded_task=meta.get("original_task", meta.get("task")), task_order=meta.get("task_order"))
             validate_episode(meta)
             torque_file = f"torque/episode_{i:06d}.npz"
             if (
@@ -195,8 +195,9 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 state = np.asarray(frames["observation.state"].to_pylist())
                 if not np.allclose(z["position"][:, arms], state[:, :14], rtol=0, atol=1e-6):
                     raise ValueError("recorded arm positions do not match sidecar")
-            review.approved.append(dict(meta, task=final, recorded_task=meta["task"]))
-            entry.update(status="accepted", prompt="final" if meta["task"] == final else "unified to task_prompt")
+            recorded = meta.get("original_task", meta["task"])  # unify_task keeps the recorded prompt there
+            review.approved.append(dict(meta, task=final, recorded_task=recorded))
+            entry.update(status="accepted", prompt="final" if recorded == final else "unified to task_prompt")
         except (OSError, ValueError, KeyError, TypeError, BadZipFile, EOFError) as exc:
             review.excluded[i] = entry["reason"] = str(exc)
     return review

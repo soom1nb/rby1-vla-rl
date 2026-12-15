@@ -13,7 +13,7 @@ python -m rby1_resfit.tools.pilot_report --dataset-root DIR [--meta-dir DIR] [--
 6. motion   : per-joint step |a(t)-a(t-1)| x1.5 and tracking |q(t)-a(t-1)| x2 (p99.9, insert)
 7. port     : with --port, over_insertion, work envelope, d_on/d_off, alignment-start angle
               error (F3 cause baseline) and residual scale (--base-manifest or a proxy)
-8. full task: with --port, whole-episode EE box + margin and max_steps = ceil(1.2 x p95 length)
+8. full task: with --port, full demos only: whole-episode EE box + margin, max_steps = ceil(1.2 x p95 length)
               (one frame = one 30 Hz executor step) for safety.yaml full_task
 
 Only actual, explicitly successful, QA-approved Model M 1.2 data can yield
@@ -480,7 +480,8 @@ def main() -> None:
             print("align-start tilt (deg)", geometry["align_start_angle"]["tilt_deg"])
             print("align-start roll (deg)", geometry["align_start_angle"]["roll_deg"])
             print("## 8. full task box and max_steps (whole episodes)")
-            whole = full_task(recorded, Port.load(args.port), ModelM())
+            full = {m["episode_index"] for m, _ in approved if m.get("demo_type") == "full"}
+            whole = full_task([r for r in recorded if r.index in full], Port.load(args.port), ModelM())
             print(whole)
         else:
             print("## 7-8. skipped: --port port.npz is required for geometry, angles and the full-task box")
