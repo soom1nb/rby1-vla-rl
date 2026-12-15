@@ -4,6 +4,10 @@
 
 LeRobot 환경에서 이 저장소 최상위 폴더로 이동한다. `./rby1-record`는 `env.sh`를 자동으로 읽고 저장소의 LeRobot 녹화 루프를 실행한다. 기존 `lerobot-record` 명령도 그대로 사용할 수 있지만, 프로젝트의 정렬·판정·토크 기록은 `./rby1-record`로 수집한다.
 
+**명령행에 쓴 값이 우선한다.** 생략한 옵션에는 프로젝트와 LeRobot 기본값을 사용한다. 예를 들어 `--dataset.fps=15`로 녹화하면 영상·프레임·별도 기록도 15 Hz 기준이다. 프로젝트 학습용은 기존 기준인 30 Hz와 왼손 삽입 지시문을 유지한다. [녹화 인자와 예시](docs/recording_options.md)를 참고한다.
+
+데이터는 기본적으로 로컬에 저장한다. `--dataset.push_to_hub=true`를 직접 지정하면 종료 시 LeRobot 데이터셋을 해당 Hugging Face ID에 업로드한다. 새 비공개 데이터셋은 `--dataset.private=true`도 지정한다. 별도 `_resfit_meta` 폴더는 로컬에 남는다.
+
 **장비 없이 확인하기**
 
 ```bash

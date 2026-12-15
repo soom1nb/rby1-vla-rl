@@ -5,12 +5,15 @@
   ./rby1-record --real --dataset.repo_id=NAME/SET --resume=true --dataset.root=SESSION
 
 --real activates the robot and grippers. Configure robot.local.yaml first.
---mock never connects. Old --stage.mock / --stage.confirm_real flags still work.
+--mock never connects to hardware. Old --stage.mock / --stage.confirm_real flags still work.
 --stage.mode=full (default) or align_only. --stage.config=FILE overrides the YAML path.
-New sessions append _YYYYMMDD_HHMMSS to --dataset.root (default HF_LEROBOT_HOME/repo_id).
-The task, cameras, address, robot and teleoperator come from the project defaults.
+Explicit LeRobot options override defaults, e.g. --dataset.fps=15 --dataset.single_task="test".
+New sessions append _YYYYMMDD_HHMMSS to the folder unless --dataset.no_stamp=true.
+--dataset.push_to_hub=true uploads the LeRobot dataset to the supplied ID, excluding _resfit_meta.
+Use --dataset.private=true for a new private Hub dataset. No upload unless requested.
 Defaults include --dataset.num_episodes=50 --dataset.fps=30 --dataset.push_to_hub=false
---dataset.episode_time_s=60 --dataset.reset_time_s=60 --display_data=false --play_sounds=false. See docs/05.
+--dataset.episode_time_s=60 --dataset.reset_time_s=60 --display_data=false --play_sounds=false.
+See docs/recording_options.md for available options, resume and Hub behavior.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import re
 import subprocess
 import sys
 from contextlib import ExitStack
-from datetime import datetime
+from copy import copy
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -35,34 +38,20 @@ DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "robot.yaml"
 
 
 STAGE_KEYS = {"mode", "config", "meta_dir", "cameras", "mock", "confirm_real"}
-# Keep untrusted overrides of the nested draccus objects out of the CLI. In
-# particular no second robot/teleop/camera object or abbreviated --push_to_hu.
-RECORD_KEYS = {
-    "robot.type",
-    "robot.address",
-    "robot.id",
-    "teleop.type",
-    "teleop.id",
-    "dataset.repo_id",
-    "dataset.root",
-    "dataset.fps",
-    "dataset.single_task",
-    "dataset.push_to_hub",
-    "dataset.num_episodes",
-    "dataset.episode_time_s",
-    "dataset.reset_time_s",
-    "dataset.num_image_writer_processes",
-    "dataset.num_image_writer_threads_per_camera",
-    "dataset.video_encoding_batch_size",
-    "dataset.streaming_encoding",
-    "dataset.encoder_queue_maxsize",
-    "dataset.encoder_threads",
-    "dataset.rgb_encoder.vcodec",
-    "dataset.vcodec",
-    "play_sounds",
-    "display_data",
-    "resume",
+# Forward individual LeRobot fields. Its typed RecordConfig parser checks the
+# selected robot/teleop plugin and rejects unknown fields and abbreviations.
+# Do not accept a second config file or a whole object overriding the CLI.
+RECORD_FIELDS = {
+    "play_sounds", "display_data", "display_mode", "display_ip", "display_port",
+    "display_compressed_images", "resume",
 }
+# draccus parses values as YAML. Keep free text (including ':' and '#'),
+# identifiers with leading zeroes, and paths exactly as the shell supplied them.
+LITERAL_FIELDS = {
+    "--dataset.single_task", "--dataset.root", "--dataset.repo_id",
+    "--robot.address", "--robot.id", "--teleop.id", "--robot.port", "--teleop.port",
+}
+ALIASES = {"dataset.vcodec": "dataset.rgb_encoder.vcodec"}
 
 
 def split_args(argv: list[str]) -> tuple[dict[str, str], list[str]]:
@@ -81,12 +70,13 @@ def split_args(argv: list[str]) -> tuple[dict[str, str], list[str]]:
         key, sep, value = tok.removeprefix("--").partition("=")
         if not sep:
             value = next(it, "")
+        key = ALIASES.get(key, key)
         if not tok.startswith("--") or key in seen or not value.strip() or value.startswith("--"):
             sys.exit(f"[stage] 중복 또는 잘못된 인자 {tok}")
         seen.add(key)
         if key.startswith("stage.") and key[6:] in STAGE_KEYS:
             stage[key[6:]] = value
-        elif key in RECORD_KEYS:
+        elif key in RECORD_FIELDS or re.fullmatch(r"(?:robot|teleop|dataset)(?:\.\w+)+", key):
             rest.append(f"--{key}={value}")
         else:
             sys.exit(f"[stage] 지원하지 않는 옵션 --{key}")
@@ -98,6 +88,7 @@ def arg_value(args: list[str], key: str) -> str | None:
 
 
 def cameras_arg(cfg: dict, allow_placeholder: bool) -> str:
+    """Strict project layout for RL execution and the camera setup tool only."""
     layout = {"front": (640, 480, 0), "left": (480, 640, 90), "right": (480, 640, 90)}
     if not isinstance(cfg.get("cameras"), dict) or set(cfg["cameras"]) != set(layout):
         sys.exit("[stage] front, left, right 카메라가 모두 필요하다")
@@ -127,91 +118,134 @@ def cameras_arg(cfg: dict, allow_placeholder: bool) -> str:
 
 
 def load_config(stage: dict, args: list[str]) -> dict:
-    default = DEFAULT_CONFIG.with_name("robot.local.yaml") if stage.get("mock") == "false" else DEFAULT_CONFIG
-    config = Path(stage.get("config", default)).expanduser()
-    if not config.is_file():
-        sys.exit(f"[stage] 설정 파일이 없다: {config}. 카메라 설정: python -m rby1_resfit.tools.setup_cameras")
-    cfg = yaml.safe_load(config.read_text())
-    reference = yaml.safe_load(DEFAULT_CONFIG.read_text())
-    if cfg.get("task_prompt") != reference["task_prompt"]:
-        if (
-            arg_value(args, "--dataset.single_task") is not None
-            or cfg.get("task_prompt") not in reference.get("legacy_task_prompts", ())
-        ):
-            sys.exit("[stage] 로컬 설정의 task_prompt를 configs/robot.yaml의 최종 지시문으로 갱신하세요(ADR-035)")
-        # Reuse only the hardware settings. Do not rewrite the UPC's local file or old sessions.
-        cfg["task_prompt"] = reference["task_prompt"]
+    """Load project defaults without requiring device-specific YAML for CLI cameras."""
+    base = yaml.safe_load(DEFAULT_CONFIG.read_text())
+    rby1 = arg_value(args, "--robot.type") in (None, "rby1")
+    need_local = (
+        stage.get("mock") == "false" and rby1
+        and arg_value(args, "--robot.cameras") is None
+        and stage.get("cameras", "config") == "config"
+    )
+    local = DEFAULT_CONFIG.with_name("robot.local.yaml")
+    use_local = need_local or (rby1 and stage.get("mock") == "false" and local.is_file())
+    default = local if use_local else DEFAULT_CONFIG
+    path = Path(stage.get("config", default)).expanduser()
+    if not path.is_file():
+        sys.exit(f"[stage] 설정 파일이 없다: {path}. 카메라 설정: python -m rby1_resfit.tools.setup_cameras")
+    if path == DEFAULT_CONFIG:
+        return base
+    config = yaml.safe_load(path.read_text())
+    if not isinstance(config, dict):
+        sys.exit(f"[stage] YAML 설정 형식 오류: {path}")
+    cfg = base | config
+    for section in ("robot", "dataset"):
+        if not isinstance(config.get(section, {}), dict):
+            sys.exit(f"[stage] YAML {section} 설정 형식 오류")
+        cfg[section] = base[section] | config.get(section, {})
+    # Old UPC setup files include a copy of the old project prompt. A CLI
+    # prompt always wins, including when intentionally recording another task.
+    if arg_value(args, "--dataset.single_task") is None and cfg["task_prompt"] in base.get("legacy_task_prompts", ()):
+        cfg["task_prompt"] = base["task_prompt"]
         print("[stage] 이전 지시문을 감지했다. 이번 녹화에 왼손 최초 파지·재파지·삽입 지시문을 적용한다")
     return cfg
 
 
+def recording_cameras(cfg: dict, mock: bool) -> str:
+    """Convert YAML shorthand to LeRobot camera configs. The RL layout stays separate."""
+    if not isinstance(cfg.get("cameras"), dict):
+        sys.exit("[stage] YAML cameras 설정 형식 오류")
+    cameras = {}
+    serials = set()
+    for name, spec in cfg["cameras"].items():
+        if not isinstance(spec, dict):
+            sys.exit(f"[stage] {name} 카메라 설정 형식 오류")
+        camera = dict(spec)
+        if "serial" in camera:
+            camera["serial_number_or_name"] = str(camera.pop("serial")).strip()
+        if camera.setdefault("type", "intelrealsense") == "intelrealsense":
+            serial = str(camera.get("serial_number_or_name", "")).strip()
+            placeholder = mock and serial == f"<{name.upper()}_SERIAL>"
+            if not serial or serial in serials or (not placeholder and (serial.startswith("<") or not serial.strip("0"))):
+                sys.exit(f"[stage] {name} 카메라 시리얼 누락, 형식 오류 또는 중복")
+            serials.add(serial)
+            camera["serial_number_or_name"] = serial
+        cameras[name] = camera
+    return json.dumps(cameras)
+
+
 def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
-    stage.setdefault("mode", "full")
-    defaults = {
-        "robot.type": "rby1",
-        "teleop.type": "rby1_leader_arm",
-        "dataset.single_task": cfg["task_prompt"],
-        "dataset.fps": "30",
-        "dataset.push_to_hub": "false",
-        "play_sounds": "false",
-    }
-    if stage.get("mock") == "false":
-        defaults["robot.address"] = cfg["robot"]["address"]
-    for key, value in defaults.items():
-        if arg_value(args, f"--{key}") is None:
-            args.append(f"--{key}={value}")
-    if stage.get("mode") not in ("full", "align_only"):
+    """Fill omissions only. Compatibility with training is decided by QA, not by recording."""
+    mode = stage.setdefault("mode", "full")
+    if mode not in ("full", "align_only"):
         sys.exit("[stage] --stage.mode=full 또는 --stage.mode=align_only 가 필요하다")
     if stage.get("mock") not in ("true", "false"):
         sys.exit("[stage] 장비 선택이 필요하다. 실장비는 --real, 모의 녹화는 --mock")
     mock = stage["mock"] == "true"
     if stage.get("confirm_real", "false") != ("false" if mock else "true"):
         sys.exit("[stage] 실장비 녹화에만 --stage.confirm_real=true 가 필요하다")
-    if stage.get("cameras", "config") != "config":
-        sys.exit("[stage] 카메라 변경은 robot.yaml에서만 가능하다")
-    if arg_value(args, "--robot.type") != "rby1" or arg_value(args, "--teleop.type") != "rby1_leader_arm":
-        sys.exit("[stage] --robot.type=rby1 --teleop.type=rby1_leader_arm 이 필요하다")
-    if not mock and arg_value(args, "--robot.address") != cfg["robot"]["address"]:
-        sys.exit("[stage] --robot.address가 장비 설정과 다르다")
-    if cfg.get("insert_hand") != "left" or arg_value(args, "--dataset.single_task") != cfg["task_prompt"]:
-        sys.exit("[stage] 왼손 삽입 및 고정 지시문이 필요하다")
-    if cfg["dataset"]["fps"] != 30 or arg_value(args, "--dataset.fps") != "30":
-        sys.exit("[stage] --dataset.fps=30 이 필요하다")
-    if arg_value(args, "--dataset.push_to_hub") != "false":
-        sys.exit("[stage] --dataset.push_to_hub=false 가 필요하다")
-    for key in ("--resume", "--play_sounds", "--display_data", "--dataset.streaming_encoding"):
-        if arg_value(args, key) not in (None, "true", "false"):
-            sys.exit(f"[stage] 잘못된 {key} 값")
+
+    def default(key: str, value: Any) -> None:
+        if arg_value(args, f"--{key}") is None:
+            args.append(f"--{key}={value}")
+
+    default("robot.type", cfg["robot"].get("type", "rby1"))
+    default("teleop.type", cfg.get("teleop", {}).get("type", "rby1_leader_arm"))
+    default("dataset.single_task", cfg["task_prompt"])
+    default("dataset.fps", cfg["dataset"].get("fps", 30))
+    default("dataset.push_to_hub", "false")
+    default("play_sounds", "false")
+
+    for key in (
+        "resume", "play_sounds", "display_data", "dataset.streaming_encoding",
+        "dataset.push_to_hub", "dataset.private", "dataset.no_stamp", "dataset.video",
+    ):
+        value = arg_value(args, "--" + key)
+        if value is not None and value.lower() not in ("true", "false"):
+            sys.exit(f"[stage] --{key} 값은 true 또는 false여야 한다")
     try:
+        fps = int(arg_value(args, "--dataset.fps"))
         count = int(arg_value(args, "--dataset.num_episodes") or "50")
         duration = float(arg_value(args, "--dataset.episode_time_s") or "60")
         reset = float(arg_value(args, "--dataset.reset_time_s") or "60")
     except ValueError:
-        sys.exit("[stage] 녹화 횟수·시간은 숫자로 지정해야 한다")
-    if count < 1 or not math.isfinite(duration) or duration <= 0 or not math.isfinite(reset) or reset < 0:
-        sys.exit("[stage] 녹화 횟수·시간 범위 오류")
+        sys.exit("[stage] 녹화 FPS·횟수·시간은 숫자로 지정해야 한다")
+    if fps < 1 or count < 1 or not math.isfinite(duration) or duration <= 0 or not math.isfinite(reset) or reset < 0:
+        sys.exit("[stage] 녹화 FPS·횟수·시간 범위 오류")
     repo_id = arg_value(args, "--dataset.repo_id")
     if not repo_id or not re.fullmatch(r"[\w-]+/[\w-]+", repo_id):
         sys.exit("[stage] --dataset.repo_id=소유자/이름 이 필요하다")
     if mock and repo_id in (cfg["dataset"]["repo_id"], cfg["dataset"]["pilot_repo_id"]):
         sys.exit("[stage] 모의 녹화는 별도 데이터셋을 사용해야 한다")
-    args.append(cameras_arg(cfg, allow_placeholder=mock))
+
+    rby1 = arg_value(args, "--robot.type") == "rby1"
+    if rby1:
+        default("robot.address", cfg["robot"]["address"])
+    source = stage.get("cameras", "config")
+    explicit = arg_value(args, "--robot.cameras")
+    if source == "cli" and explicit is None:
+        sys.exit("[stage] --stage.cameras=cli에는 --robot.cameras가 필요하다")
+    if source not in ("config", "cli"):
+        if explicit is not None or not source.lstrip().startswith("{"):
+            sys.exit("[stage] 카메라 설정은 한 번만 지정한다. --robot.cameras='{...}'")
+        default("robot.cameras", source)
+    elif explicit is None and rby1:
+        default("robot.cameras", recording_cameras(cfg, mock))
     return mock
 
 
 STAMP = re.compile(r"_\d{8}_\d{6}$")
 
 
-def session_suffix(config_cls: Any, repo_id: str) -> str:
-    """lerobot's own session tag: DatasetRecordConfig.stamp_repo_id (lerobot/configs/dataset.py:78-89)."""
-    cfg = config_cls(repo_id=repo_id, single_task="")
-    if not hasattr(cfg, "stamp_repo_id"):
-        return datetime.now().strftime("_%Y%m%d_%H%M%S")
-    cfg.stamp_repo_id()
-    return cfg.repo_id[len(repo_id) :]
+def session_suffix(dataset: Any) -> str:
+    """Use LeRobot's timestamp on a copy without resetting the user's encoder options."""
+    stamped = copy(dataset)
+    stamped.stamp_repo_id()
+    return stamped.repo_id[len(dataset.repo_id) :]
 
 
-def validate_destination(root: Path, meta_dir: Path, resume: bool, expected: dict) -> None:
+def validate_destination(
+    root: Path, meta_dir: Path, resume: bool, expected: dict, *, robot_type: str = "rby1"
+) -> None:
     if root in meta_dir.parents or meta_dir in root.parents or root == meta_dir:
         sys.exit("[stage] 데이터셋과 메타데이터는 별도 폴더에 저장해야 한다")
     if not resume:
@@ -226,9 +260,14 @@ def validate_destination(root: Path, meta_dir: Path, resume: bool, expected: dic
         sys.exit("[stage] --resume=true 에 필요한 데이터셋이 없다")
     info = json.loads(info_path.read_text())
     count = info["total_episodes"]
-    if info["codebase_version"] != "v3.0" or info["robot_type"] != "rby1" or info["fps"] != 30:
-        sys.exit("[stage] 이어서 녹화할 데이터셋의 버전 또는 형식이 다르다")
-    for folder, suffix in (("episodes", "json"), ("torque", "npz")):
+    if info["codebase_version"] != "v3.0" or info["robot_type"] != robot_type:
+        sys.exit("[stage] 이어서 녹화할 데이터셋의 버전 또는 로봇 종류가 다르다")
+    if info["fps"] != expected.get("fps", info["fps"]):
+        sys.exit(f"[stage] 기존 세션은 {info['fps']} Hz다. FPS를 바꾸려면 새 세션으로 녹화한다")
+    files = [("episodes", "json")]
+    if robot_type == "rby1":
+        files.append(("torque", "npz"))
+    for folder, suffix in files:
         paths = {p.name for p in (meta_dir / folder).glob(f"episode_*.{suffix}")}
         if (
             type(count) is not int
@@ -248,16 +287,30 @@ def validate_destination(root: Path, meta_dir: Path, resume: bool, expected: dic
 
 def check_live_devices(cfg: Any) -> None:
     """Read device identities before any ready-pose or leader motion."""
-    import pyrealsense2 as rs
     from lerobot_robot_rby1.model_probe import detect_model_and_version
 
-    connected = {d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()}
-    missing = [name for name, c in cfg.cameras.items() if c.serial_number_or_name not in connected]
-    if missing:
-        sys.exit(f"[stage] 연결된 RealSense에서 카메라를 찾을 수 없다 {missing}")
+    # Only RealSense devices are enumerated by pyrealsense2. Other LeRobot
+    # camera plugins perform their own device checks when connecting.
+    realsense = {
+        name: str(c.serial_number_or_name)
+        for name, c in cfg.cameras.items()
+        if getattr(c, "type", "intelrealsense") == "intelrealsense"
+    }
+    if realsense:
+        import pyrealsense2 as rs
+
+        connected = {d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()}
+        missing = [name for name, serial in realsense.items() if serial not in connected]
+        if missing or len(set(realsense.values())) != len(realsense):
+            sys.exit(f"[stage] 연결된 RealSense 시리얼 누락 또는 중복 {missing}")
     model, version = detect_model_and_version(cfg.address, cfg.connect_timeout_sec)
     if (model, version) != ("m", "1.2"):
         sys.exit(f"[stage] Model M 1.2 필요. 감지된 모델 {model}, 버전 {version}")
+    if (
+        getattr(cfg, "model", "auto").lower() not in ("auto", model)
+        or getattr(cfg, "version", "auto") not in ("", "auto", version)
+    ):
+        sys.exit("[stage] 지정한 RB-Y1 모델 또는 버전이 연결된 장비와 다르다")
     cfg.model, cfg.version = model, version
 
 
@@ -295,7 +348,7 @@ def install_hooks(lr: Any, recorder: StageRecorder, mock: bool, stack: ExitStack
         "init_keyboard_listener",
         "LeRobotDataset",
         "record_loop",
-        "main",
+        "record",
     )
     missing = [n for n in required if not hasattr(lr, n)]
     missing += [
@@ -313,13 +366,16 @@ def install_hooks(lr: Any, recorder: StageRecorder, mock: bool, stack: ExitStack
     if mock:
         from rby1_resfit.robot.mock_rby1 import MockRecordingRby1, MockTeleop
 
+    original_make_robot = lr.make_robot_from_config
+
     def make_robot(cfg: Any) -> Any:
         if recorder.events["stop_recording"]:
             sys.exit("[stage] 녹화 시작 취소")
         if not isinstance(cfg, Rby1Config):
-            sys.exit("[stage] --robot.type=rby1만 지원한다")
-        if set(cfg.cameras) != {"front", "left", "right"}:
-            sys.exit("[stage] 파싱된 카메라 구성이 잘못되었다")
+            if mock:
+                sys.exit("[stage] 선택한 로봇의 모의 어댑터가 없다")
+            recorder.robot = original_make_robot(cfg)
+            return recorder.robot
         if not mock:
             check_live_devices(cfg)
             if recorder.events["stop_recording"]:
@@ -364,10 +420,10 @@ def install_hooks(lr: Any, recorder: StageRecorder, mock: bool, stack: ExitStack
 
     def add_frame(self: Any, *args: Any, **kwargs: Any) -> Any:
         frame = args[0] if args else kwargs["frame"]
-        command = recorder.robot.resfit_take_command(self.features["action"]["names"])
+        if hasattr(recorder.robot, "resfit_take_command"):
+            frame["action"] = recorder.robot.resfit_take_command(self.features["action"]["names"])
         if not recorder.accept_frame():
             return None
-        frame["action"] = command
         out = orig_add(self, *args, **kwargs)
         recorder.on_add_frame()
         return out
@@ -402,7 +458,7 @@ def main(argv: list[str] | None = None) -> None:
     stage, args = split_args(argv)
     cfg = load_config(stage, args)
     mock = validate_options(stage, args, cfg)
-    mode, task = stage["mode"], cfg["task_prompt"]
+    mode = stage["mode"]
     if not mock and not sys.stdin.isatty():
         sys.exit("[stage] 실장비 녹화에는 보조자 키를 입력할 터미널(TTY)이 필요하다")
 
@@ -416,33 +472,53 @@ def main(argv: list[str] | None = None) -> None:
     import lerobot.scripts.lerobot_record as lr
     from lerobot.utils.constants import HF_LEROBOT_HOME
 
-    repo_id = arg_value(args, "--dataset.repo_id")
-    resume = arg_value(args, "--resume") == "true"
-    stamp = "" if resume else session_suffix(lr.DatasetRecordConfig, repo_id)
-    root = Path(arg_value(args, "--dataset.root") or HF_LEROBOT_HOME / repo_id).expanduser().resolve()
+    import draccus
+    from draccus.utils import DecodingError
+
+    # Use the same typed parser and plugin registration as lerobot-record.
+    # Parse once so the writer, metadata and resume checks all see the same values.
+    lr.register_third_party_plugins()
+    typed_args = []
+    for arg in args:
+        key, value = arg.split("=", 1)
+        typed_args.append(f"{key}={json.dumps(value, ensure_ascii=False)}" if key in LITERAL_FIELDS else arg)
+    try:
+        record = draccus.parse(config_class=lr.RecordConfig, args=typed_args)
+    except (DecodingError, ValueError) as exc:
+        sys.exit(f"[stage] {exc}")
+    dataset = record.dataset
+    repo_id = dataset.repo_id
+    robot_type = record.robot.type
+    if mock and robot_type != "rby1":
+        sys.exit("[stage] 선택한 로봇의 모의 어댑터가 없다. 실장비 연결 없이 중단한다")
+    resume = record.resume
+    stamp = "" if resume else session_suffix(dataset)
+    root = Path(dataset.root or HF_LEROBOT_HOME / repo_id).expanduser().resolve()
     if mock and STAMP.sub("", root.name) in {cfg["dataset"][k].split("/")[-1] for k in ("repo_id", "pilot_repo_id")}:
         sys.exit("[stage] 모의 녹화는 별도 경로를 사용해야 한다")
     root = root.with_name(root.name + stamp)
-    args = [arg for arg in args if not arg.startswith("--dataset.root=")]
-    args.append(f"--dataset.root={root}")
-    # We already used LeRobot's timestamp above. Avoid generating a different
-    # timestamp after device setup; the stable ID matches the JSON sidecars.
-    if hasattr(lr.DatasetRecordConfig, "no_stamp"):
-        args.append("--dataset.no_stamp=true")
+    # Consume the stamp once, on the local session folders. The Hub target
+    # and every episode retain the user's exact repo_id.
+    dataset.root = root
+    dataset.no_stamp = True
     meta_dir = Path(stage.get("meta_dir") or f"{root}_resfit_meta").expanduser().resolve()
     if stage.get("meta_dir"):
         meta_dir = meta_dir.with_name(meta_dir.name + stamp)
-    expected = {"repo_id": repo_id, "task": task, "fps": 30, "insert_hand": "left", "mock": mock}
-    validate_destination(root, meta_dir, resume, expected)
+    # LeRobot v3 can store different tasks per episode but has one FPS per dataset.
+    hand = cfg["insert_hand"] if robot_type == "rby1" else None
+    expected = {"repo_id": repo_id, "fps": dataset.fps, "insert_hand": hand, "mock": mock}
+    validate_destination(root, meta_dir, resume, expected, robot_type=robot_type)
 
     recorder = StageRecorder(
         meta_dir,
         mode,
-        30,
-        task,
-        cfg["insert_hand"],
+        dataset.fps,
+        dataset.single_task,
+        hand,
         extra_meta={
             "repo_id": repo_id,
+            "robot_type": robot_type,
+            "teleop_type": record.teleop.type,
             "dataset_root": str(root),
             "lerobot_version": importlib.metadata.version("lerobot"),
             "rb_git_rev": _git_rev(Path(__file__).resolve().parents[2]),
@@ -459,10 +535,15 @@ def main(argv: list[str] | None = None) -> None:
             stack.callback(listener.stop)
         print(f"[stage] mode={mode} mock={mock} lerobot={importlib.metadata.version('lerobot')}")
         print(f"[stage] dataset={root}  meta={meta_dir}")
+        print(f"[stage] fps={dataset.fps} task={dataset.single_task}")
+        if dataset.push_to_hub:
+            print(f"[stage] Hugging Face 업로드 켜짐: {repo_id} (별도 JSON·NPZ 제외)")
+        project_task = yaml.safe_load(DEFAULT_CONFIG.read_text())["task_prompt"]
+        if robot_type != "rby1" or dataset.fps != 30 or dataset.single_task != project_task:
+            print("[stage] 프로젝트 기본 설정과 다르다. 녹화 후 학습용 검수를 별도로 확인한다")
         print(HELP, flush=True)
-        stack.enter_context(patch.object(sys, "argv", [sys.argv[0], *args]))
         try:
-            lr.main()
+            lr.record(record)
         finally:
             print(recorder.summary())
 

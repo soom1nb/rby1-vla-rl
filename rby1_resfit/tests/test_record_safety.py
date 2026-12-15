@@ -7,7 +7,7 @@ import json
 import sys
 import time
 import unittest
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -51,7 +51,7 @@ class StartupTests(unittest.TestCase):
         }.items():
             self.assertEqual(stages.arg_value(args, "--" + key), value)
         for flag in ("--mock", "--stage.mock=false", "--stage.confirm_real=true",
-                     "--dataset.single_task=wrong", "--dataset.push_to_hub=true", "--robot.address=wrong"):
+                     "--dataset.fps=0", "--dataset.push_to_hub=treu", "--dataset.num_episodes=5"):
             with self.subTest(flag=flag), self.assertRaises(SystemExit):
                 stages.validate_options(*stages.split_args(argv + [flag]), self.cfg)
         with self.assertRaises(SystemExit):
@@ -70,25 +70,137 @@ class StartupTests(unittest.TestCase):
                 stages.main(self.valid[:1] + replacement + self.valid[2:])
         for option in (
             "--stage.cameras=cli",
-            "--robot.cameras={}",
-            "--robot.cameras.front.width=1",
             "--stage.confirm_real=true",
-            "--dataset.push_to_hu=true",
             "--config_path=override.yaml",
             "--stage.mode=align_only",
-            "--robot.use_left_arm=false",
             "--stage.cameras=",
+            "--dataset.push_to_hub=true",  # duplicate of explicit false in self.valid
         ):
             with self.subTest(option=option), self.assertRaises(SystemExit):
                 stages.main(self.valid + [option])
         for i, override in (
-            (3, "--teleop.type=keyboard"),
             (4, "--dataset.repo_id=local/rby1_connector_pilot"),
-            (5, "--dataset.push_to_hub=true"),
-            (6, "--dataset.fps=60"),
+            (5, "--dataset.push_to_hub=typo"),
+            (6, "--dataset.fps=-1"),
         ):
             with self.subTest(override=override), self.assertRaises(SystemExit):
                 stages.main(self.valid[:i] + [override] + self.valid[i + 1 :])
+
+    def test_native_parser_and_sidecar_receive_the_same_overrides(self):
+        import lerobot.scripts.lerobot_record as lr
+
+        cameras = {"one": {"type": "intelrealsense", "serial_number_or_name": "123",
+                           "height": 480, "width": 640, "fps": 30}}
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(stages, "install_hooks") as hooks,
+            patch.object(lr, "record") as record,
+            patch("sys.stdin", io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
+            base = ["--mock", "--dataset.repo_id=team/trial", f"--dataset.root={tmp}/raw"]
+            stages.main(base)
+            defaults = record.call_args.args[0]
+            self.assertEqual(defaults.dataset.fps, 30)
+            self.assertFalse(defaults.dataset.push_to_hub)
+            self.assertEqual(defaults.dataset.single_task, self.cfg["task_prompt"])
+            self.assertFalse(defaults.play_sounds)
+            self.assertEqual((defaults.dataset.num_episodes, defaults.dataset.episode_time_s), (50, 60))
+            stages.main(base + [
+                "--stage.mode=align_only", "--stage.cameras=cli", "--robot.cameras=" + json.dumps(cameras),
+                "--robot.address=other:123", "--robot.id=alpha", "--teleop.id=beta",
+                "--robot.use_left_arm=false", "--dataset.fps", "15", "--dataset.single_task=한글: left #1",
+                "--dataset.no_stamp=true", "--dataset.num_episodes=7", "--dataset.episode_time_s=42",
+                "--dataset.reset_time_s=0", "--dataset.push_to_hub=true", "--dataset.private=true",
+                "--dataset.tags=[trial]", "--dataset.vcodec=h264", "--play_sounds=true",
+                "--display_data=true", "--display_mode=foxglove", "--dataset.streaming_encoding=true",
+            ])
+            c = record.call_args.args[0]
+            r = hooks.call_args.args[1]
+            self.assertEqual((c.robot.address, c.robot.id, c.teleop.id), ("other:123", "alpha", "beta"))
+            self.assertFalse(c.robot.use_left_arm)
+            self.assertEqual(list(c.robot.cameras), ["one"])
+            self.assertEqual(c.dataset.root, Path(tmp) / "raw")
+            self.assertEqual((r.mode, r.fps, r.task), ("align_only", 15, "한글: left #1"))
+            self.assertEqual((r.fps, r.task), (c.dataset.fps, c.dataset.single_task))
+            self.assertEqual((c.dataset.num_episodes, c.dataset.episode_time_s, c.dataset.reset_time_s), (7, 42, 0))
+            self.assertTrue(c.dataset.push_to_hub and c.dataset.private and c.dataset.streaming_encoding)
+            self.assertEqual((c.dataset.tags, c.dataset.rgb_encoder.vcodec), (["trial"], "h264"))
+            self.assertTrue(c.play_sounds and c.display_data)
+            self.assertEqual(c.display_mode, "foxglove")
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                stages.main(base + ["--dataset.push_to_hu=true"])
+            self.assertEqual(record.call_count, 2)
+
+    def test_real_cli_overrides_without_a_local_yaml_require_no_connection_to_parse(self):
+        with TemporaryDirectory() as tmp:
+            fallback = Path(tmp) / "robot.yaml"
+            fallback.write_text(stages.DEFAULT_CONFIG.read_text())
+            stage, args = stages.split_args([
+                "--real", "--dataset.repo_id=team/trial", "--robot.address=another:50051",
+                "--robot.cameras={}", "--dataset.single_task=custom", "--dataset.fps=24",
+                "--dataset.push_to_hub=true", "--play_sounds=true",
+            ])
+            with patch.object(stages, "DEFAULT_CONFIG", fallback):
+                cfg = stages.load_config(stage, args)
+                self.assertFalse(stages.validate_options(stage, args, cfg))
+            for key, expected in {
+                "robot.address": "another:50051", "robot.cameras": "{}", "dataset.single_task": "custom",
+                "dataset.fps": "24", "dataset.push_to_hub": "true", "play_sounds": "true",
+            }.items():
+                self.assertEqual([a for a in args if a.startswith(f"--{key}=")], [f"--{key}={expected}"])
+
+    def test_hub_is_opt_in_and_resume_keeps_each_task_and_frame_clock(self):
+        import lerobot.scripts.lerobot_record as lr
+
+        camera = {"one": {"type": "intelrealsense", "serial_number_or_name": "123",
+                          "height": 60, "width": 80, "fps": 30}}
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(lr.LeRobotDataset, "push_to_hub", autospec=True) as upload,
+            patch("sys.stdin", io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
+            root = Path(tmp) / "local #1"
+            base = ["--mock", "--dataset.repo_id=team/capture", f"--dataset.root={root}",
+                    "--dataset.no_stamp=true", "--dataset.fps=15", "--dataset.num_episodes=1",
+                    "--dataset.episode_time_s=0.4", "--dataset.rgb_encoder.vcodec=h264",
+                    "--robot.cameras=" + json.dumps(camera)]
+            stages.main(base + ["--dataset.single_task=pick: left #1"])
+            upload.assert_not_called()
+            stages.main(base + ["--dataset.single_task=second", "--resume=true",
+                                "--dataset.push_to_hub=true", "--dataset.private=true", "--dataset.tags=[test]"])
+            upload.assert_called_once()
+            self.assertEqual(upload.call_args.kwargs, {"private": True, "tags": ["test"]})
+            self.assertEqual(upload.call_args.args[0].repo_id, "team/capture")
+            self.assertEqual(upload.call_args.args[0].root, root)
+            info = json.loads((root / "meta/info.json").read_text())
+            self.assertEqual((info["fps"], info["total_episodes"], info["total_tasks"]), (15, 2, 2))
+            meta = root.with_name(root.name + "_resfit_meta")
+            for i, prompt in enumerate(("pick: left #1", "second")):
+                ep = json.loads((meta / f"episodes/episode_{i:06d}.json").read_text())
+                self.assertEqual((ep["fps"], ep["task"]), (15, prompt))
+                with np.load(meta / ep["torque_file"]) as samples:
+                    np.testing.assert_allclose(samples["dataset_timestamp"], np.arange(ep["num_frames"]) / 15)
+            wrong_fps = ["--dataset.fps=30" if arg.startswith("--dataset.fps=") else arg for arg in base]
+            with self.assertRaisesRegex(SystemExit, "15 Hz"):
+                stages.main(wrong_fps + ["--resume=true"])
+            upload.assert_called_once()
+
+    def test_other_registered_robot_and_teleop_keep_their_own_config(self):
+        # Only parse arguments. Never construct or connect a physical device.
+        import draccus
+        from lerobot.scripts.lerobot_record import RecordConfig
+
+        stage, args = stages.split_args([
+            "--real", "--dataset.repo_id=team/other", "--robot.type=so101_follower", "--robot.port=/virtual/a",
+            "--teleop.type=so101_leader", "--teleop.port=/virtual/b",
+        ])
+        stages.validate_options(stage, args, self.cfg)
+        self.assertIsNone(stages.arg_value(args, "--robot.address"))
+        self.assertIsNone(stages.arg_value(args, "--robot.cameras"))
+        parsed = draccus.parse(config_class=RecordConfig, args=args)
+        self.assertEqual((parsed.robot.port, parsed.teleop.port), ("/virtual/a", "/virtual/b"))
 
     def test_known_old_yaml_can_provide_cameras_without_rewriting_it(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
@@ -101,17 +213,17 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(cfg["cameras"]["front"]["serial"], "123456")
             self.assertEqual(yaml.safe_load(path.read_text()), old)
             path.write_text(yaml.safe_dump(dict(old, task_prompt="other task")))
-            with self.assertRaises(SystemExit):
-                stages.load_config({"config": str(path)}, [])
+            self.assertEqual(stages.load_config({"config": str(path)}, [])["task_prompt"], "other task")
 
-    def test_explicit_stale_local_prompt_is_refused(self):
+    def test_explicit_prompt_overrides_old_local_config(self):
         with TemporaryDirectory() as tmp:
             old = dict(self.cfg, task_prompt="pick up the connector, hand it over to the other hand, and insert it into the port")
             path = Path(tmp) / "robot.local.yaml"
             path.write_text(yaml.safe_dump(old))
-            argv = ["--stage.config=" + str(path)] + self.valid[:-1] + ["--dataset.single_task=" + old["task_prompt"]]
-            with self.assertRaisesRegex(SystemExit, "ADR-035"):
-                stages.main(argv)
+            argv = ["--stage.config=" + str(path)] + self.valid[:-1] + ["--dataset.single_task=custom prompt"]
+            stage, args = stages.split_args(argv)
+            stages.validate_options(stage, args, stages.load_config(stage, args))
+            self.assertEqual(stages.arg_value(args, "--dataset.single_task"), "custom prompt")
 
     def test_yaml_serial_and_explicit_live_opt_in(self):
         stage, args = stages.split_args(self.valid)
@@ -193,14 +305,14 @@ class StartupTests(unittest.TestCase):
             self.skipTest(str(exc))
         roots = []
 
-        def lerobot_main():
-            roots.append(Path(stages.arg_value(sys.argv, "--dataset.root")))
+        def lerobot_record(config):
+            roots.append(config.dataset.root)
             roots[-1].mkdir(parents=True, exist_ok=True)  # LeRobotDataset.create or resume
 
         with (
             TemporaryDirectory() as tmp,
             patch.object(stages, "install_hooks"),
-            patch.object(lr, "main", lerobot_main),
+            patch.object(lr, "record", lerobot_record),
             patch.object(stages.importlib.metadata, "version", return_value="test"),
             patch("sys.stdin", io.StringIO()),
             redirect_stdout(io.StringIO()),
@@ -328,7 +440,7 @@ class OutcomeTests(unittest.TestCase):
         lr = SimpleNamespace(
             make_robot_from_config=None,
             make_teleoperator_from_config=None,
-            main=None,
+            record=None,
             init_keyboard_listener=None,
             LeRobotDataset=Dataset,
             record_loop=loop,

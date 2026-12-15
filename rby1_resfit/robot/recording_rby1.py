@@ -54,8 +54,11 @@ def sample_from_state(state: Any, obs_wall_time: float) -> StateSample:
 
 
 class RecordingRby1(Rby1):
+    _command_keys = COMMAND_KEYS
+
     def __init__(self, config: Any) -> None:
         super().__init__(config)
+        self._command_keys = list(self.action_features)
         self._resfit_lock = threading.Lock()
         self._resfit_last: StateSample | None = None
         self._resfit_obs_count = 0
@@ -67,17 +70,22 @@ class RecordingRby1(Rby1):
     def send_action(self, action: dict) -> dict:
         # Older UPC plugins return the input even when the SDK builder clips it.
         # Pass the same limits explicitly so our dataset can log the sent target.
-        values = np.asarray([action[k] for k in COMMAND_KEYS], dtype=float)
-        if values.shape != (16,) or not np.isfinite(values).all():
+        names = self._command_keys
+        values = np.asarray([action[k] for k in names], dtype=float)
+        if values.shape != (len(names),) or not np.isfinite(values).all():
             raise ValueError("expected finite, scalar RB-Y1 targets")
-        command = dict(zip(COMMAND_KEYS, np.clip(values, _LOW, _HIGH).tolist(), strict=True))
+        if names == COMMAND_KEYS:
+            values = np.clip(values, _LOW, _HIGH)
+        # Nonstandard layouts (e.g. one arm) use the plugin's own named
+        # limits and returned targets, never the 16-channel project's offsets.
+        command = dict(zip(names, values.tolist(), strict=True))
         sent = self._send_command(command)
         self._resfit_sent = self._resfit_obs_count, sent.copy()
         return sent
 
     def resfit_take_command(self, names: list[str]) -> np.ndarray:
         pair, self._resfit_sent = self._resfit_sent, None
-        if pair is None or pair[0] != self._resfit_obs_count or list(names) != COMMAND_KEYS:
+        if pair is None or pair[0] != self._resfit_obs_count or list(names) != self._command_keys:
             raise RuntimeError("missing sent target for observation or unexpected action layout")
         return np.asarray([pair[1][k] for k in names], dtype=np.float32)
 

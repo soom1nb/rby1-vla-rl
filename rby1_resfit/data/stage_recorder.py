@@ -64,7 +64,7 @@ class StageRecorder:
         mode: str,
         fps: int,
         task: str,
-        insert_hand: str,
+        insert_hand: str | None,
         extra_meta: dict | None = None,
         active_window_s: float = 0.5,
     ) -> None:
@@ -72,7 +72,9 @@ class StageRecorder:
             raise ValueError(f"mode must be full or align_only, got {mode}")
         self.meta_dir = Path(meta_dir)
         (self.meta_dir / "episodes").mkdir(parents=True, exist_ok=True)
-        (self.meta_dir / "torque").mkdir(parents=True, exist_ok=True)
+        self.has_telemetry = (extra_meta or {}).get("robot_type", "rby1") == "rby1"
+        if self.has_telemetry:
+            (self.meta_dir / "torque").mkdir(parents=True, exist_ok=True)
         self.mode = mode
         self.fps = fps
         self.task = task
@@ -158,7 +160,8 @@ class StageRecorder:
             if buffer_size is not None and buffer_size != ep.frames:
                 ep.outcome = "aborted"
                 self.say(f"[stage] 경고: lerobot 버퍼 {buffer_size}프레임 != 래퍼 집계 {ep.frames}프레임")
-            self._write_torque(ep)
+            if self.has_telemetry:
+                self._write_torque(ep)
             self._write_episode_json(ep)
             self.saved.append(ep.index)
             if self.mode == "full" and ep.align_frame is None:
@@ -192,7 +195,7 @@ class StageRecorder:
             "start_wall_time": ep.start_time,
             "end_wall_time": ep.last_frame_time,
             "keys": ep.keys,
-            "torque_file": f"torque/episode_{ep.index:06d}.npz",
+            "torque_file": f"torque/episode_{ep.index:06d}.npz" if self.has_telemetry else None,
             **self.extra_meta,
         }
 

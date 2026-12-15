@@ -85,6 +85,10 @@ class MockRecordingRby1(RecordingRby1):
         )
         obs: dict[str, Any] = {}
         self._read_group(obs, state.position, model, "")
+        if self._config.use_velocity:
+            self._read_group(obs, state.velocity, model, ".vel")
+        if self._config.use_torque:
+            self._read_group(obs, state.torque, model, ".torque")
         self._read_ee_observation(obs, state)
         if self._config.use_gripper:
             obs["right_gripper_0"] = float(self._mock_cmd.get("right_gripper_0", 1.0))

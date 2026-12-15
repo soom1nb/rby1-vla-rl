@@ -52,7 +52,7 @@
 
 ### 3-1. 동작
 
-`./rby1-record`가 `env.sh`를 읽고 이 저장소의 LeRobot과 RB-Y1 플러그인을 사용한다. 기존 `python -m rby1_resfit.data.record_with_stages`도 `source ./env.sh` 후 쓸 수 있다.
+`./rby1-record`는 [명령행 인자](recording_options.md)를 우선 적용한다. `env.sh`를 읽고 이 저장소의 LeRobot과 RB-Y1 플러그인을 사용한다. 기존 `python -m rby1_resfit.data.record_with_stages`도 `source ./env.sh` 후 쓸 수 있다.
 
 실장비에서 전체 시연 3개를 수집하는 예시다. 로봇과 그리퍼가 움직이므로 카메라 설정과 작업 공간을 먼저 확인한다.
 
@@ -64,16 +64,19 @@
 |---|---|
 | `--stage.config` | 실장비는 `rby1_resfit/configs/robot.local.yaml`, 모의는 `robot.yaml`을 쓴다. 주소와 카메라는 설정에서 가져온다. |
 | `--stage.mode` | 전체 시연 `full`이다. 정렬 전용은 `--stage.mode=align_only`를 붙인다. |
-| `--dataset.single_task` | 최종 지시문을 쓴다. 로컬 파일에서 등록된 옛 지시문을 발견하면 안내 후 이번 녹화에만 최종 문장을 쓴다. 명시적으로 다른 문장을 전달하면 거부한다. |
+| `--dataset.single_task` | 최종 지시문을 쓴다. 로컬 파일에서 등록된 옛 지시문을 발견하면 안내 후 이번 녹화에만 최종 문장을 쓴다. `--dataset.single_task="작업 문장"`을 지정하면 해당 문장을 그대로 사용한다. |
 | `--dataset.num_episodes` | 기본 50개다. 이어 녹화 시 추가할 개수를 뜻한다. |
 | `--dataset.episode_time_s`, `--dataset.reset_time_s` | 녹화와 리셋 각각 60초다. 길게 찍으려면 두 옵션을 늘린다. |
-| `--dataset.fps`, `--dataset.push_to_hub` | 30 Hz로 로컬에만 저장한다. |
+| `--dataset.fps` | 기본 30 Hz다. 지정한 양의 정수로 녹화하고 JSON과 NPZ에도 같은 시간 기준을 쓴다. |
+| `--dataset.push_to_hub` | 기본 `false`다. `true`면 LeRobot 데이터셋을 Hugging Face Hub에 올린다. 별도 JSON·NPZ는 직접 보관한다. |
+| `--dataset.no_stamp` | 기본은 새 세션 폴더에 날짜와 시간을 붙인다. `true`면 입력한 경로 그대로 쓴다. |
 
 예전처럼 `$HOME/datasets` 아래에 저장하려면 매번 같은 `--dataset.root="$HOME/datasets/vlarl"`을 붙인다.
 
-- 프로젝트용 녹화 인자를 `record_with_stages.py`의 `RECORD_KEYS`에서 검사하고 `lerobot_record.main()`에 전달한다. 데이터셋 형식, feature, `robot_type`(rby1)은 공식 녹화와 같다.
-- 새 세션은 `--dataset.root`에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 생략하면 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`가 된다. 별도 기록은 `<세션 폴더>_resfit_meta`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 입력한 `repo_id`는 그대로 유지한다.
-- **이어 녹화**: 특정 세션에 더 녹화하려면 `--resume=true`와 함께 그 세션 폴더(날짜 포함)를 `--dataset.root`로 준다. 이때는 날짜를 붙이지 않는다. 보통은 새 세션으로 녹화하고 §6에서 합친다.
+- `record_with_stages.py`가 생략한 기본값을 채우고 LeRobot의 `RecordConfig`로 한 번 해석한다. 동일한 설정을 녹화 루프와 별도 기록에 전달한다. `--robot.address`, `--robot.cameras` 등 명령행 설정은 YAML보다 우선한다.
+- 프로젝트 학습용 시연은 30 Hz, 카메라 3개, 두 팔과 그리퍼, 정해진 작업 순서와 지시문을 사용한다. 다른 설정으로 녹화한 데이터의 학습 가능 여부는 §6의 검수 결과로 확인한다.
+- 새 세션은 기본적으로 `--dataset.root`에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 생략하면 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`가 된다. 별도 기록은 `<세션 폴더>_resfit_meta`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 입력한 `repo_id`는 그대로 유지한다.
+- **이어 녹화**: 특정 세션에 더 녹화하려면 `--resume=true`와 함께 그 세션 폴더(날짜 포함)를 `--dataset.root`로 준다. 이때는 날짜를 붙이지 않는다. 같은 세션에서 작업 문장은 바꿀 수 있다. FPS나 데이터 구조가 달라지면 새 세션을 만든다.
 - 녹화 프로세스 안에서 아래 함수를 감싸고 종료 시 원래 함수를 복구한다. 래퍼는 기존 UPC 플러그인과의 호환을 위해 전송 전에 플러그인과 동일한 관절·그리퍼 제한을 적용한다. LeRobot `action`에는 이 목표 명령을 저장한다. 실제 관절 위치는 `observation.state`와 별도 기록에서 확인한다.
 
 | 래핑 지점 | 목적 | 근거 |
@@ -101,12 +104,11 @@
 - `a`를 누르기 전에 정렬 전용 녹화를 끝내 저장할 프레임이 없으면 세션을 종료한다. 빈 데이터셋 폴더가 생겼으면 다음 세션은 다른 빈 경로에 시작한다.
 - `q`만 녹화 중단 키다. 로봇 비상정지는 장비 절차를 따른다.
 - 시작 전에 거부하는 경우
-  - `--dataset.single_task`가 config 지시문과 다를 때
-  - `--dataset.fps`가 30이 아닐 때
+  - FPS나 개수가 양의 정수가 아니거나 녹화 시간이 0 이하이거나 리셋 시간이 음수인 경우
   - 날짜가 붙은 세션 폴더가 이미 있을 때(같은 초에 두 번 시작한 경우). 1초 뒤 다시 실행한다
-  - 장비 선택 누락, 중복되거나 알 수 없는 옵션, 잘못된 리더암 종류, `--dataset.push_to_hub=true`, CLI 카메라 덮어쓰기
+  - 장비 선택 누락, 중복되거나 알 수 없는 옵션, 등록되지 않은 로봇 또는 리더암 종류
   - `--real`과 `--mock`을 섞거나 예전 장비 선택 옵션과 중복 지정한 경우. 예전 명령의 `--stage.mock=false --stage.confirm_real=true` 또는 `--stage.mock=true`도 계속 쓸 수 있다.
-  - 실장비에서 카메라 시리얼 3개가 비어 있거나 중복된 경우, TTY가 없는 경우, 로봇 주소가 YAML과 다른 경우. 실장비 구성에 한해 모델과 버전을 조회하고 Model M 1.2가 확인된 경우에만 녹화 준비를 계속한다.
+  - 실장비용 터미널이 없거나 RB-Y1에서 지정한 RealSense 장치를 찾지 못한 경우. RB-Y1은 실제 모델과 버전이 Model M 1.2인지 확인한다.
   - 모의 데이터와 실제 데이터를 섞어 이어 녹화하는 경우, 기존 데이터와 별도 기록의 에피소드 수가 다른 경우
 
 ### 3-2. 기존 mock 검증 결과 (2026-12-14, [개발PC], lerobot 0.5.1, 로봇 미접속)
