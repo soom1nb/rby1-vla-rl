@@ -186,3 +186,15 @@ S-04, S-06, S-07, S-09, S-11 수정(이 절의 커밋)도 테스트하지 않았
 | 1 | `fe21e2a` | 단위 191 OK(crossval_gemini 9개 파일 포함), e2e 9/10. 5번 실패 | K14(`a3cb4af`)가 `precompute_base_actions --safety`의 기본값을 레포 `safety.yaml`로 바꿨다. 레포 값은 아직 null이라 `Incomplete`로 멈춘다. 의도한 동작이다(실데이터는 승인된 gate로 사전계산). e2e 5번이 mock safety 파일을 넘기도록 고쳤다(`e2e.py` item5). K14는 당시 테스트하지 않았다 |
 | 2 | `c7ee596` | 단위 191 OK, e2e 9/10. 10번 "정지 경로 disconnect 0회" 실패(`disconnect` 1회) | LeRobot `Robot.__del__`(`third_party/lerobot/src/lerobot/robots/robot.py:76-85`)이 연결된 채 수거되는 로봇에 `disconnect()`를 부른다. `robot_run`은 설계상 disconnect하지 않으므로(ADR-036) 세션이 끝난 로봇 객체가 언제 수거되느냐에 따라 호출된다. 1회차 통과는 수거 시점 때문이었다. 실로봇에서는 종료·수거 때 툴 플랜지 전원이 끊길 수 있는 경로다(`hold_rby1.py` 모듈 설명). `HoldRby1.__del__`이 disconnect하지 않게 했다. 녹화 경로(`RecordingRby1`)는 그대로다. 회귀 테스트 `test_no_disconnect`(수정을 빼면 실패함을 확인). recheck 2의 결함 아님 판정 근거로 `test_recheck2_refutations`(S-01, S-02, S-03, S-05)를 추가했다 |
 | 3 | `131909d` | **전부 통과**: 단위 196 OK(crossval_gemini 11개 파일 포함), smoke OK, e2e 10/10, exit 0 | – |
+
+## 9. Recheck 3 결과(`reviews/gemini_recheck_pass5_20261215.md`)
+
+대상은 recheck 2에서 Claude가 결함 아님으로 판정한 S-01, S-02, S-03, S-05다. 첨부는 3회차 verify 로그(`_prompts/recheck3_verify.log`), 근거 테스트, 판정 근거 코드다. xreview exit 0(무결성 경고 없음)이었다.
+
+| ID | Gemini | 비고 |
+|---|---|---|
+| S-01 | 동의 | 근거 테스트가 실제 `load_safety`를 검사한다 |
+| S-02 | 동의 | 근거 테스트가 실제 `Rby1Env.disarm`을 검사한다 |
+| S-03 | 동의 | 근거 테스트는 `_joints`를 mock해 전달되는 상한만 본다. 실제 거부는 코드로 확인 |
+| S-05 | 부분 동의 | 순서 설명은 맞다. 다만 `cancel_control()`이 예외를 던지는 경로가 남았다(T-01) |
+| T-01 | P1, 맞음, 수정 | `_monitor`의 `cancel_control()`이 `False` 대신 예외를 던지면 `status = -3`을 건너뛰어, 확인되지 않은 정지를 `require()`가 F8(Rejected)로 본다. 지금도 `Watchdog.close()`가 비정상 종료 코드를 보고 시도를 x로 바꾸지만, 원인 지점에서 예외일 때도 -3을 남기게 했다(`watchdog.py`). 테스트 `S05StopOrder.test_unconfirmed_cancel_is_a_failure`(수정을 빼면 실패함을 확인) |

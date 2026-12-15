@@ -49,8 +49,12 @@ def _monitor(address, limits, connect, heartbeat, tick, status, disarm, interrup
             if not disarm.is_set() or status.value != 1:
                 if status.value == 1:
                     status.value = -2
-                if not robot.cancel_control():
-                    status.value = -3
+                confirmed = False
+                try:
+                    confirmed = robot.cancel_control()
+                finally:  # a raised cancel is an unconfirmed stop too (T-01)
+                    if not confirmed:
+                        status.value = -3
 
 
 class Watchdog:

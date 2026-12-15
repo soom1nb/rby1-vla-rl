@@ -14,7 +14,7 @@ from rby1_resfit.executor.rby1_env import Rby1Env
 from rby1_resfit.safety import checks
 from rby1_resfit.safety.checks import SystemFault
 from rby1_resfit.safety.config import load_safety
-from rby1_resfit.safety.watchdog import _monitor
+from rby1_resfit.safety.watchdog import Watchdog, _monitor
 from rby1_resfit.tests.test_safety_config import write_safety
 
 
@@ -47,21 +47,23 @@ class S03TeleopStepCap(unittest.TestCase):
 
 
 class _Robot:
-    def __init__(self, status, torque):
-        self.status, self.torque, self.seen = status, torque, []
+    def __init__(self, status, torque, cancel=True):
+        self.status, self.torque, self.seen, self.cancel = status, torque, [], cancel
 
     def get_state(self):
         return SimpleNamespace(torque=np.full(26, self.torque), gravity=np.zeros(26), current=np.zeros(26))
 
     def cancel_control(self):
         self.seen.append(self.status.value)
-        return True
+        if isinstance(self.cancel, Exception):
+            raise self.cancel
+        return self.cancel
 
 
 class S05StopOrder(unittest.TestCase):
-    def run_monitor(self, *, torque=0.0, interrupt=False):
+    def run_monitor(self, *, torque=0.0, interrupt=False, cancel=True):
         status = SimpleNamespace(value=0)
-        robot = _Robot(status, torque)
+        robot = _Robot(status, torque, cancel)
         limits = SimpleNamespace(max_pause=5.0, torque=np.full(14, 1.0), current=np.full(14, 1.0))
         stop = threading.Event()
         if interrupt:
@@ -75,6 +77,21 @@ class S05StopOrder(unittest.TestCase):
     def test_status_is_set_before_cancel_control(self):
         self.assertEqual(self.run_monitor(torque=5.0), (-1, [-1]))  # load limit
         self.assertEqual(self.run_monitor(interrupt=True), (2, [2]))  # operator stop
+
+    def test_unconfirmed_cancel_is_a_failure(self):  # T-01
+        self.assertEqual(self.run_monitor(torque=5.0, cancel=False), (-3, [-1]))
+        status = SimpleNamespace(value=0)
+        robot = _Robot(status, 5.0, ConnectionError("grpc"))
+        limits = SimpleNamespace(max_pause=5.0, torque=np.full(14, 1.0), current=np.full(14, 1.0))
+        with (patch("rby1_resfit.safety.watchdog.mp.parent_process", return_value=SimpleNamespace(is_alive=lambda: True)),
+              self.assertRaises(ConnectionError)):
+            _monitor("unused", limits, lambda _: contextlib.nullcontext(robot), SimpleNamespace(value=0.0),
+                     SimpleNamespace(value=0.0), status, threading.Event(), threading.Event())
+        self.assertEqual(status.value, -3)
+        with self.assertRaises(SystemFault):
+            dog = object.__new__(Watchdog)
+            dog.status, dog.interrupt = status, threading.Event()
+            dog.require()
 
 
 if __name__ == "__main__":
