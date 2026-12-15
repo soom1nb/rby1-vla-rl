@@ -107,8 +107,8 @@ q_cmd_B = q_base_B + clip_q( J⁺[:, :3] · R_EE←port · Δx_xyz + J⁺[:, 3:]
 | batch / 오프라인 비율 | 256 / 0.5 | `rlpd.py:146,159` | – |
 | buffer 크기 | 200k | `rlpd.py:147`. 온라인 예상 최대 약 300 ep × 450 = 135k | – |
 | action_scale (m) | x·y 2 mm, z 3 mm (가정) | §2 절차 | **승인 필요**(`docs/08`) |
-| 탐색 noise σ | 0.25 × action_scale | `docs/01` §3 | **승인 필요** |
-| target smoothing σ / clip | σ와 같음 / 3.0 × action_scale | 공식 `stddev_clip=0.3`(`rlpd.py:102`)은 정규화 행동 공간의 절대값이고 residual 최대는 `action_scale=0.1`(`residual_td3.py:97`, `actor.py:170-172`)이다. 우리 단위(action_scale 대비 비율, `learner.py:36`)로 0.3/0.1 = 3.0 [확인됨]. noise를 더한 뒤 ±1로 자르므로(`learner.py:353`) 2 이상은 실제로 자르지 않는다. 공식도 0.3 = 6σ(σ 0.05, `residual_td3.py:67-68`)라 거의 자르지 않는다 | 사용자 결정(2026-12-15, ADR-047) |
+| 탐색 noise σ | 0.5 × action_scale | 공식 σ 0.05(`residual_td3.py:67-68`)는 정규화 행동 공간 절대값이고 residual 최대는 `action_scale=0.1`(`residual_td3.py:97`)이다. 우리 단위로 0.05/0.1 = 0.5. 값은 `configs/rl.yaml`의 한 곳(`target_noise`의 anchor를 `exploration_noise`가 씀)에만 둔다. 실로봇 초기 에피소드에서 F8이 잦으면 0.25(이전 값)로 되돌린다. learner 설정이 체크포인트에 묶이므로(`learner.py:465-467`) 되돌리면 init.pt를 다시 만들고 zero부터 다시 간다 | 사용자 결정(2026-12-15, ADR-048). 0.25 → 0.5 |
+| target smoothing σ / clip | 탐색 σ와 같은 값(0.5) / 3.0 × action_scale | 공식 `stddev_clip=0.3`(`rlpd.py:102`)은 정규화 행동 공간의 절대값이고 residual 최대는 `action_scale=0.1`(`residual_td3.py:97`, `actor.py:170-172`)이다. 우리 단위(action_scale 대비 비율, `learner.py:36`)로 0.3/0.1 = 3.0 [확인됨]. noise를 더한 뒤 ±1로 자르므로(`learner.py:353`) 2 이상은 실제로 자르지 않는다. 공식도 0.3 = 6σ(σ 0.05, `residual_td3.py:67-68`)라 거의 자르지 않는다 | 사용자 결정(2026-12-15, ADR-047) |
 | warmup 노이즈 | U(±0.5 × action_scale) | Alg.1 L2-3 | **승인 필요** |
 | learning_starts | 3k step(약 10~20 에피소드) | 30 Hz 기준으로 다시 계산. `docs/01` §3 | – |
 | critic warmup | 5k update | `residual_td3.py:49`(10k)의 절반 | – |

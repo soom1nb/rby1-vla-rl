@@ -338,6 +338,12 @@
 - **녹화 경로**: X의 녹화 경로는 실로봇에서 동작을 확인했다(사용자). 통합 때 바꾼 `RecordingRby1`의 configure(A-01)를 X와 같게 되돌렸다. 플러그인이 쓰는 저역통과 값은 프로젝트 값 5 Hz와 같다.
 - Claude 구현 선택(사용자가 원하면 뺀다): 빈 그리퍼 확인 질문, dry watchdog 판정, `full_task` 박스의 여유값(정렬 박스와 같은 1 cm/2 cm), `unify_task`가 순서 기록 없는 옛 에피소드의 별도 JSON을 그대로 두어 제외를 유지하는 방식.
 
+### ADR-048 탐색·target noise σ 0.5(2026-12-15)
+- 2026-12-15 / 확정 / 사용자(recheck 2 S-10)
+- `target_noise`와 `exploration_noise`를 0.25에서 0.5(action_scale 대비)로 바꾼다. 공식 σ 0.05(`residual_td3.py:67-68`)를 공식 action_scale 0.1(`residual_td3.py:97`)로 나눈 값이다. `noise_clip` 3.0(ADR-047)과 같은 환산이다.
+- 값은 `configs/rl.yaml` 한 곳에 둔다. `exploration_noise`는 `target_noise`의 YAML anchor를 쓴다. 운영 경로(`rl/train.py` `prepare`)는 rl.yaml의 learner 키를 모두 넘긴다. `rl/learner.py`의 기본값은 테스트와 smoke용으로 같은 값을 둔다.
+- 되돌리는 조건: 실로봇 초기 에피소드에서 F8이 잦으면 0.25로 되돌린다. learner 설정은 체크포인트에 묶여 재개가 거부되므로(`learner.py:465-467`), 되돌리면 init.pt를 다시 만들고 단계 사슬의 zero부터 다시 간다.
+
 ## 2. 미결 질문
 
 | # | 질문 | 담당 | 기한 | 관련 |
