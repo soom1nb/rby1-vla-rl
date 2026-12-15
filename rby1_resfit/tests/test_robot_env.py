@@ -202,7 +202,7 @@ class EnvTests(unittest.TestCase):
             if self.hook:
                 self.hook(self.ticks[0])
 
-        args = dict(mock=True, allow_real=False, commands=commands)
+        args = dict(mock=True, allow_real=False, commands=commands, grip_close=self.safety.rule.close)
         args.update(kwargs)
         return Rby1Env(self.robot, self.operator, clock=lambda: self.now[0], sleep=sleep, **args, **QUIET)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from math import isfinite
 from pathlib import Path
@@ -17,6 +17,7 @@ from .checks import Limits
 
 DEFAULT = Path(__file__).resolve().parents[1] / "configs/safety.yaml"
 UNAPPROVED = ("approved_by", "approved_date")
+STAGE_FLOORS = {"dry_seconds": 30.0, "base_only_attempts": 10, "zero_attempts": 10}
 MOCK_APPROVER = "mock"
 PLACEHOLDERS = (MOCK_APPROVER, "tbd", "todo", "placeholder", "none", "null", "approver")
 
@@ -45,6 +46,9 @@ class ResetMotion:
     retreat: float
     max_joint_speed: float
     ready_q: np.ndarray
+    # Leader-arm teleop: per-command change of the leader reading (the first one against the measured arm).
+    # A measured quantity: set it from leader noise and handover speed. [결정 필요]
+    teleop_step: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -52,6 +56,25 @@ class Stages:
     dry_seconds: float
     base_only_attempts: int
     zero_attempts: int
+
+    def below_floor(self) -> list[str]:
+        """Real-robot minimums (user, 2026-12-15): dry 30 s, base_only 10, zero 10."""
+        return [f"{k} < {v:g}" for k, v in STAGE_FLOORS.items() if getattr(self, k) < v]
+
+
+@dataclass(frozen=True)
+class FullTask:
+    """robot_run full only: the whole task's envelope and step cap, from pilot_report --port (section 8). [결정 필요]"""
+
+    left_min: np.ndarray  # port frame, like limits.left_*
+    left_max: np.ndarray
+    right_min: np.ndarray  # robot base, like limits.right_*
+    right_max: np.ndarray
+    max_steps: int
+
+    def apply(self, limits: Limits) -> Limits:
+        return replace(limits, left_min=self.left_min, left_max=self.left_max,
+                       right_min=self.right_min, right_max=self.right_max)
 
 
 @dataclass(frozen=True)
@@ -71,6 +94,7 @@ class Safety:
     hold: Hold
     reset: ResetMotion
     stages: Stages
+    full_task: FullTask | None  # None until every full_task value is set
     approved_by: str | None
     approved_date: str | None
     digest: str
@@ -203,7 +227,10 @@ def load_safety(path: Path | str = DEFAULT) -> Safety:
         _number(reset["retreat_m"], "retreat_m"),
         _number(reset["max_joint_speed_rad_s"], "max_joint_speed_rad_s"),
         _arms(reset["ready_q"], "ready_q"),
+        _arms(reset["teleop_step_rad"], "teleop_step_rad"),
     )
+    if np.any(motion.teleop_step <= 0):
+        raise ValueError("reset.teleop_step_rad must be positive")
     if min(motion.retreat, motion.max_joint_speed) <= 0:
         raise ValueError("Reset distance and joint speed must be positive")
     for name in ("base_only_attempts", "zero_attempts"):
@@ -214,6 +241,16 @@ def load_safety(path: Path | str = DEFAULT) -> Safety:
     )
     if passing.dry_seconds <= 0:
         raise ValueError("stages.dry_seconds must be positive")
+    whole = raw.get("full_task")
+    full_task = None
+    if isinstance(whole, dict) and whole and not _missing(whole):
+        if type(whole["max_steps"]) is not int or whole["max_steps"] < 1:
+            raise ValueError("full_task.max_steps must be a positive integer")
+        full_task = FullTask(
+            *(_vector(whole[k], 3, f"full_task.{k}") for k in ("left_min_m", "left_max_m", "right_min_m", "right_max_m")),
+            whole["max_steps"],
+        )
+        full_task.apply(limits)  # Limits checks min < max
     return Safety(
         limits,
         rule,
@@ -222,6 +259,7 @@ def load_safety(path: Path | str = DEFAULT) -> Safety:
         holding,
         motion,
         passing,
+        full_task,
         raw.get("approved_by"),
         None if raw.get("approved_date") is None else str(raw["approved_date"]),
         digest(raw),
@@ -251,6 +289,6 @@ def mock_values() -> dict:
             # plugin READY_RIGHT/READY_LEFT (rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/config_rby1.py:39-40)
             "right": np.deg2rad([15.0, -65.0, -15.0, -115.0, 75.0, -65.0, -5.0]).tolist(),
             "left": np.deg2rad([15.0, 65.0, 15.0, -115.0, -75.0, -65.0, -5.0]).tolist(),
-        }},
+        }, "teleop_step_rad": seven(0.5)},
         "stages": {"dry_seconds": 1.0, "base_only_attempts": 2, "zero_attempts": 2},
     }

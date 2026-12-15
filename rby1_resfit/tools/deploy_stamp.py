@@ -30,7 +30,7 @@ def write(repo: Path = REPO, output: Path | None = None) -> dict:
 
     if git("status", "--porcelain", "--untracked-files=all", "--", *PACKAGES, CONFIGS).strip():
         raise SystemExit(f"[stamp] {', '.join(PACKAGES)}에 커밋하지 않은 변경이 있다. 커밋한 뒤 다시 만든다")
-    files = {name: _sha256(repo / name) for name in git("ls-files", "--", *PACKAGES, CONFIGS).splitlines()}
+    files = {name: _sha256(repo / name) for name in filter(None, git("ls-files", "-z", "--", *PACKAGES, CONFIGS).split("\0"))}
     stamp = {"commit": git("rev-parse", "HEAD").strip(), "files": files}
     path = output or repo / STAMP.name
     path.write_text(json.dumps(stamp, indent=1, sort_keys=True) + "\n")

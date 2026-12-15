@@ -116,5 +116,8 @@ class Watchdog:
             if self.child.is_alive():  # a leftover monitor could cancel a later attempt's control
                 self.child.terminate()
                 self.child.join(2)
+            if self.child.is_alive():
+                self.child.kill()
+                self.child.join(2)
             if self.child.exitcode != 0 or self.status.value < -1:
                 raise SystemFault("Watchdog connection, heartbeat or stop failed")

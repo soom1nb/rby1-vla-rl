@@ -26,6 +26,7 @@ class Observation:
 
 
 TERMINAL = ("success", "F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8")
+ZERO_CHECK = "Nonzero proposal in zero check"  # robot_run marks zero_check by this exact text
 
 
 class SafetyStop(Rejected):
@@ -164,6 +165,7 @@ def collect(
             raise Rejected("alignment start condition")
         policy.reset()
         previous = obs.state.copy()
+        sent_at = None  # K6: the real gap since the last command, whatever filled it
         for t in range(max_steps):
             if version != learner.updates:
                 raise RuntimeError("Do not change actor during an episode")
@@ -186,6 +188,7 @@ def collect(
                     if (
                         not gate.update(obs.state, port.error(model.fk(obs.q))[:3])
                         and was_active
+                        and not full_task  # the whole task goes on with the residual off; the judge decides
                     ):
                         raise Rejected("alignment lost during policy inference")
                     if gate.active and not was_active:
@@ -201,7 +204,7 @@ def collect(
                             feedback(obs, previous, previous)
                             if not gate.update(
                                 obs.state, port.error(model.fk(obs.q))[:3]
-                            ):
+                            ) and not full_task:
                                 raise Rejected("alignment lost during chunk reset")
             except SystemFault:
                 raise
@@ -224,7 +227,7 @@ def collect(
                 proposal, dx = learner.act(*row, mode=mode, rng=rng)
             if zero_required and (np.any(dx) or not np.array_equal(proposal, base)):
                 # A code fault, not a limit stop: after the first command it is invalid (x), never F8 data.
-                raise (SystemFault if applied else Rejected)("Nonzero proposal in zero check")
+                raise (SystemFault if applied else Rejected)(ZERO_CHECK)
             if (
                 not np.isfinite(dx).all()
                 or not np.isfinite(proposal).all()
@@ -245,7 +248,7 @@ def collect(
                     proposal,
                     limits,
                     age=time.monotonic() - obs.timestamp,
-                    pause=pause,
+                    pause=pause if sent_at is None else max(pause, time.monotonic() - sent_at),
                 )
             except SystemFault:
                 raise
@@ -258,6 +261,7 @@ def collect(
             try:
                 if real and env.watchdog_active() is not True:
                     raise SystemFault("watchdog unavailable")
+                sent_at = time.monotonic()
                 final, obs, outcome = env.step(proposal.copy())
             except EndAttempt as end:
                 outcome = end.args[0]
@@ -305,7 +309,9 @@ def collect(
                 "F8",
             ):
                 raise ValueError("Unrecognized operator feedback")
-            if gate.failure and outcome not in ("F8", "success"):  # the operator judges full insertion
+            if gate.failure and full_task:
+                notes.setdefault("gate_failure", gate.failure)  # the judge decides the whole task (M2-01, R-07)
+            elif gate.failure and outcome not in ("F8", "success"):  # the operator judges full insertion
                 outcome = gate.failure
             if not outcome and t + 1 == max_steps:
                 outcome = "F7"

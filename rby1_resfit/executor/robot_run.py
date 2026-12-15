@@ -42,18 +42,18 @@ import numpy as np
 import yaml
 
 from ..rl.train import digest
-from ..safety.checks import Rejected, SystemFault, check
+from ..safety.checks import TORQUE_CURRENT, Rejected, SystemFault, check
 from ..safety.config import DEFAULT as SAFETY
 from ..safety.config import Incomplete, load_safety, mock_values
 from ..tools.deploy_stamp import stamped_version
 from ..tools.episode_logger import EpisodeVideo
 from ..tools.sample_starts import StartCheck
 from ..tools.sample_starts import load as load_catalogue
+from .episode_runner import ZERO_CHECK, SafetyStop
 from .kinematics import ModelM, Port
 from .operator import HELP, Operator
 from .pi05_client import ChunkPolicy, Pi05
 from .rby1_env import Rby1Env
-from .episode_runner import SafetyStop
 from .session import load_policy, run_attempt
 from .stage_detector import StageDetector
 
@@ -68,8 +68,7 @@ MOCK_PROMPT = "mock left insertion"
 # Dry reasons that do not depend on where the arm happens to be. Dry cannot
 # reach an alignment pose (connecting homes the gripper), so workspace, step
 # and speed rejections of π0.5 proposals are reported but do not fail it.
-DRY_BLOCKING = ("torque/current",)
-ZERO_CHECK = "Nonzero proposal in zero check"
+DRY_BLOCKING = (TORQUE_CURRENT,)
 
 
 CODE_PATHS = ("rby1_resfit", "rby1-lerobot", "third_party/lerobot/src", ":!rby1_resfit/configs/*.yaml")
@@ -91,7 +90,7 @@ def code_version() -> str:
         head = git("rev-parse", "HEAD").strip()
         changes = git("status", "--porcelain", "--untracked-files=all", "--", *CODE_PATHS)
         changes += git("diff", "HEAD", "--", *CODE_PATHS)
-        for name in git("ls-files", "--others", "--exclude-standard", "--", *CODE_PATHS).splitlines():
+        for name in filter(None, git("ls-files", "-z", "--others", "--exclude-standard", "--", *CODE_PATHS).split("\0")):
             changes += name + hashlib.sha256((REPO / name).read_bytes()).hexdigest()
     except (OSError, subprocess.CalledProcessError):
         return stamped_version(REPO)
@@ -116,6 +115,7 @@ def healthy(stage: str, records: list[dict], safety) -> bool:
             r["frames"] >= round(safety.stages.dry_seconds * 30)
             and not r["blocking_events"]
             and r["stop_key_checked"]
+            and r.get("watchdog_stop") is not False
             and r["age_p99_s"] is not None
             and r["age_p99_s"] < safety.limits.max_age
             and r["pause_max_s"] < safety.limits.max_pause
@@ -260,10 +260,31 @@ class Context:
 # ----- operator flow -------------------------------------------------------------
 
 
+def _halt(ctx: Context) -> str | None:
+    """Stop the arm. A failed cancel is reported, never raised: the session and its log go on (R-02)."""
+    try:
+        ctx.env.stop()
+    except Exception as exc:  # noqa: BLE001 - the 1 s command hold still stops the arm
+        ctx.say(f"[run] 정지 명령 실패: {type(exc).__name__}: {exc}. 명령 유지 시간(1 s)이 지나면 팔이 멈춘다. 확인한다")
+        return f"stop failed: {type(exc).__name__}: {exc}"
+    return None
+
+
+def _disarm(ctx: Context) -> str | None:
+    """Close the watchdog. A failed or unconfirmed watchdog stop is reported, never raised."""
+    try:
+        ctx.env.disarm()
+    except Exception as exc:  # noqa: BLE001
+        ctx.say(f"[run] watchdog 종료 실패: {type(exc).__name__}: {exc}")
+        return f"watchdog: {type(exc).__name__}: {exc}"
+    return None
+
+
 def reset(ctx: Context) -> str:
     """t: retreat along port -z, ready pose, leader sync and teleop. Returns start, stop or quit."""
     ctx.operator.begin()  # a stop from the last attempt must not block this reset
     s = ctx.safety
+    result = "stop"
     try:
         ctx.env.arm()
         ctx.say("[run] 리셋 1/3: 포트 -z 방향 후퇴(관절공간 저속)")
@@ -273,19 +294,19 @@ def reset(ctx: Context) -> str:
             reason = ctx.env.ready(ctx.model, s.limits, s.reset.ready_q, s.reset.max_joint_speed)
         if reason:
             ctx.say(f"[run] 리셋 중단: {reason}. 상태를 확인한 뒤 t로 다시 시도한다. 풀리지 않으면 q 후 수동 조치")
-            return "stop"
-        ctx.say("[run] 리셋 3/3: 리더암을 같은 자세로 맞춘 뒤 텔레옵")
-        return ctx.env.teleop_until_start(ctx.teleop, ctx.model, s.limits)
+        else:
+            ctx.say("[run] 리셋 3/3: 리더암을 같은 자세로 맞춘 뒤 텔레옵")
+            result = ctx.env.teleop_until_start(ctx.teleop, ctx.model, s.limits, step=s.reset.teleop_step)
     except SystemFault as exc:
-        ctx.env.stop()
+        _halt(ctx)
         ctx.say(f"[run] 리셋 중 시스템 오류: {exc}. 정지했다. t로 다시 시도한다")
-        return "stop"
     except Exception as exc:  # noqa: BLE001 - ADR-040: stop, report, wait for the operator
-        ctx.env.stop()
+        _halt(ctx)
         ctx.say(f"[run] 리셋 중 예상하지 못한 오류: {type(exc).__name__}: {exc}. 정지했다. t로 다시 시도한다")
-        return "stop"
     finally:
-        ctx.env.disarm()
+        if _disarm(ctx) is not None:
+            result = "stop"
+    return result
 
 
 def wait_start(ctx: Context) -> bool:
@@ -376,6 +397,10 @@ def attempt(ctx: Context, spec: Spec):
     video = EpisodeVideo(folder)
     ctx.phase("attempt")
     ep, notes = None, {}
+    halted = None
+    limits, max_steps = ctx.safety.limits, ctx.safety.max_steps
+    if spec.full_task and ctx.safety.full_task is not None:  # the whole task's own envelope and step cap
+        limits, max_steps = ctx.safety.full_task.apply(limits), ctx.safety.full_task.max_steps
     try:
         ctx.env.arm()
         try:
@@ -384,7 +409,7 @@ def attempt(ctx: Context, spec: Spec):
                     ctx.env,
                     ctx.model,
                     ctx.port,
-                    ctx.safety.limits,
+                    limits,
                     ctx.infer,
                     ctx.prompt,
                     checkpoint=spec.checkpoint,
@@ -393,7 +418,7 @@ def attempt(ctx: Context, spec: Spec):
                     mode=spec.mode,
                     real=not ctx.mock,
                     device=ctx.device,
-                    max_steps=ctx.safety.max_steps,
+                    max_steps=max_steps,
                     rule=ctx.safety.rule,
                     episode_id=spec.name,
                     full_task=spec.full_task,
@@ -403,25 +428,23 @@ def attempt(ctx: Context, spec: Spec):
                     video=video,
                 )
         finally:
-            try:
-                ctx.env.stop()
-            finally:
-                ctx.env.disarm()
+            stop_error, dog_error = _halt(ctx), _disarm(ctx)  # both always run
+            halted = stop_error or dog_error
         record["result"] = "x" if ep is None else ""
         if ep is None:
             record["reason"] = "operator x/q"
     except SystemFault as exc:
-        ctx.env.stop()
+        _halt(ctx)
         ep = None
         record.update(result="x", reason=f"system: {exc}", system_fault=True)
         if str(exc) == ZERO_CHECK:
             record["zero_check"] = True
     except SafetyStop as exc:  # a stop right after the first command: F8, nothing to learn from
-        ctx.env.stop()
+        _halt(ctx)
         ep = None
         record.update(result="0", failure_code="F8", f8_reason=str(exc), steps=1, transitions=0)
     except (TimeoutError, ConnectionError) as exc:  # π0.5 request
-        ctx.env.stop()
+        _halt(ctx)
         ep = None
         record.update(result="x", reason=f"system: {exc}", system_fault=True)
     except Rejected as exc:  # collect raises it only before the first command
@@ -430,9 +453,14 @@ def attempt(ctx: Context, spec: Spec):
             record["zero_check"] = True
         ctx.say(f"[run] 시작하지 않음: {'사유는 실행 기록에' if ctx.blind else exc}. 리셋 후 다시 r")
     except Exception as exc:  # noqa: BLE001 - Q6: stop, invalid, keep the session
-        ctx.env.stop()
+        _halt(ctx)
         ep = None
         record.update(result="x", reason=f"error: {type(exc).__name__}: {exc}", system_fault=True)
+    if halted and record.get("result") not in ("x", "not_started"):
+        ep = None  # the stop or its watchdog could not be confirmed: the robot state is unknown
+        record.update(result="x", reason=halted, system_fault=True)
+    elif halted:
+        record["stop_error"] = halted
     record.update({k: v for k, v in notes.items() if v is not None})
     record["attempt_s"] = round(ctx.clock() - started, 3)
     if video.index and video.error is None and not video.worker.is_alive():
@@ -526,42 +554,75 @@ def _count(folder: Path) -> int:
 # ----- stages --------------------------------------------------------------------
 
 
+def _watchdog_stop(ctx: Context) -> bool:
+    """dry, after s: the watchdog must confirm its stop and exit cleanly. Then a new one is armed."""
+    dog = ctx.env.watchdog
+    deadline = ctx.clock() + 1.0
+    while dog.status.value == 1 and ctx.clock() < deadline:
+        ctx.tick(0.01)
+    confirmed = dog.status.value == 2
+    error = _disarm(ctx)
+    ctx.env.arm(check_only=True)
+    return confirmed and error is None
+
+
 def run_dry(ctx: Context) -> dict:
-    """Read only: observe at 30 Hz for stages.dry_seconds, request chunks, check every proposal."""
+    """Read only: observe at 30 Hz for stages.dry_seconds, request chunks, check every proposal.
+
+    A real dry also runs the watchdog (F2-13): s must reach it and its stop must be confirmed.
+    """
     limits = ctx.safety.limits
     policy = ChunkPolicy(ctx.infer, ctx.prompt)
     gate = StageDetector(ctx.safety.rule)
-    events, ages, pauses = Counter(), [], []
+    events, ages, pauses, stops = Counter(), [], [], []
     active, stop_checked = 0, False
     seconds = ctx.safety.stages.dry_seconds
     frames = round(seconds * 30)
     ctx.say(f"[dry] {seconds:g} s 동안 관측만 한다. 명령은 보내지 않는다. 중간에 s를 한 번 눌러 정지 키 경로를 확인한다")
     ctx.phase("dry")
-    for _ in range(frames):
-        if ctx.operator.quit:
-            break
-        if ctx.operator.stopped:
-            stop_checked = True
-            ctx.say("[dry] s 입력 확인")
-            ctx.operator.begin()
-        try:
-            obs = ctx.env.observe()
-            base = policy.action(obs.state, obs.images)
-            pauses.append(policy.latency)
-            if ctx.clock() - obs.timestamp >= limits.max_age:
-                obs = ctx.env.observe()  # the executor re-reads after a chunk request too
-            active += gate.update(obs.state, ctx.port.error(ctx.model.fk(obs.q))[:3])
-            age = ctx.clock() - obs.timestamp
-            ages.append(age)
-            check(ctx.model, ctx.port, obs, obs.state, base, limits, age=age, pause=policy.latency)
-        except SystemFault as exc:
-            events[f"system: {exc}"] += 1
-        except (TimeoutError, ConnectionError) as exc:
-            events[f"system: {exc}"] += 1
-            policy.reset()
-        except Rejected as exc:
-            events[str(exc)] += 1
-        ctx.env.pace()
+    ctx.env.arm(check_only=True)  # mock has no watchdog
+    armed = ctx.env.watchdog is not None
+    try:
+        for _ in range(frames):
+            if ctx.operator.quit:
+                break
+            if ctx.operator.stopped:
+                stop_checked = True
+                ctx.say("[dry] s 입력 확인")
+                if armed:
+                    stops.append(_watchdog_stop(ctx))
+                ctx.operator.begin()
+            try:
+                if ctx.env.watchdog is not None:
+                    try:
+                        ctx.env.watchdog.require()
+                    except SystemFault:
+                        raise
+                    except Rejected as exc:
+                        if not ctx.operator.stopped:  # no s: the watchdog saw a joint load over the limit
+                            raise SystemFault(f"watchdog stop without s: {exc}") from exc
+                        raise
+                obs = ctx.env.observe()
+                base = policy.action(obs.state, obs.images)
+                pauses.append(policy.latency)
+                if ctx.clock() - obs.timestamp >= limits.max_age:
+                    obs = ctx.env.observe()  # the executor re-reads after a chunk request too
+                active += gate.update(obs.state, ctx.port.error(ctx.model.fk(obs.q))[:3])
+                age = ctx.clock() - obs.timestamp
+                ages.append(age)
+                check(ctx.model, ctx.port, obs, obs.state, base, limits, age=age, pause=policy.latency)
+            except SystemFault as exc:
+                events[f"system: {exc}"] += 1
+            except (TimeoutError, ConnectionError) as exc:
+                events[f"system: {exc}"] += 1
+                policy.reset()
+            except Rejected as exc:
+                events[str(exc)] += 1
+            ctx.env.pace()
+    finally:
+        error = _disarm(ctx)
+        if error:
+            events[f"system: {error}"] += 1
     observed = len(ages)
     return {
         "frames": observed,
@@ -571,16 +632,21 @@ def run_dry(ctx: Context) -> dict:
         "pause_max_s": max(pauses, default=None),
         "gate_active_fraction": active / observed if observed else 0.0,
         "stop_key_checked": stop_checked,
+        "watchdog_stop": (all(stops) and bool(stops)) if armed else None,
     }
 
 
 def check_actor(ctx: Context, path: Path, *, zero: bool = False):
-    agent, data = load_policy(path, ctx.device)
-    ctx.safety.check_learner(agent.config)
+    return _check_actor(path, ctx.safety, ctx.port, ctx.mock, ctx.key["pi05"], ctx.device, zero=zero)
+
+
+def _check_actor(path: Path, safety, port, mock: bool, pi05_id: str, device: str, *, zero: bool = False):
+    agent, data = load_policy(path, device)
+    safety.check_learner(agent.config)
     pi05, calibration = data["setup"]
-    if calibration != ctx.port.id or bool(data["synthetic"]) != ctx.mock or pi05 != ctx.key["pi05"]:
+    if calibration != port.id or bool(data["synthetic"]) != mock or pi05 != pi05_id:
         raise SystemExit(f"[run] {path.name}: 보정, π0.5 체크포인트 또는 mock 여부가 이 실행과 다르다")
-    if data.get("alignment_rule") != asdict(ctx.safety.rule):
+    if data.get("alignment_rule") != asdict(safety.rule):
         raise SystemExit(f"[run] {path.name}: 시연 경계 규칙(manifest alignment_rule)이 safety.yaml gate와 다르다")
     if zero:
         import torch
@@ -846,6 +912,18 @@ def build(args, stage: str) -> Context:
     if not args.mock:
         log = StageLog(STAGE_LOG)
         log.require(stage, key, safety)
+        low = safety.stages.below_floor()
+        if low:
+            raise SystemExit(f"[run] safety.yaml stages가 최소값보다 작다(사용자 확정 2026-12-15): {', '.join(low)}")
+        if stage == "full" and safety.full_task is None:
+            raise SystemExit("[run] [결정 필요] safety.yaml full_task(전체 작업 박스, max_steps)가 비어 있다. "
+                             "pilot_report --port의 8번(full_task) 결과를 넣는다")
+    # The actor files are checked before any robot connection (M2-02); the stages check them again.
+    actors = {"zero": [(args.init, True)], "train": [(args.init, False)]}.get(stage, [])
+    if getattr(args, "checkpoint", None) is not None:
+        actors.append((args.checkpoint, False))
+    for path, zero in actors:
+        _check_actor(path, safety, port, args.mock, checkpoint_id, args.device, zero=zero)
     run = Path(args.run)
     run.mkdir(parents=True, exist_ok=True)
     count = len((run / "cycle_log.jsonl").read_text().splitlines()) if (run / "cycle_log.jsonl").is_file() else 0
@@ -862,7 +940,7 @@ def build(args, stage: str) -> Context:
         driver = MockDriver(operator, verdicts=args.mock_verdicts.split(","), steps=args.mock_steps,
                             on_attempt=getattr(infer, "begin", None))
         env = Rby1Env(mock_robot(safety.hold.hold_time), operator, mock=True, allow_real=False, commands=sends,
-                      sleep=driver.tick, phase=driver.notify, say=args.say)
+                      sleep=driver.tick, phase=driver.notify, say=args.say, grip_close=safety.rule.close)
         ctx = Context(env, operator, model, port, safety, infer, MOCK_PROMPT, run, key, log, True,
                       tick=driver.tick, notify=driver.notify, teleop=mock_leader() if sends else None, say=args.say)
     else:
@@ -887,7 +965,9 @@ def build(args, stage: str) -> Context:
         operator = Operator(alive=lambda: listener is not None and listener._thread.is_alive(),
                             full_task=stage == "full")
         listener = StdinKeyListener(operator.on_key)
-        print("[run] 로봇 연결: 전원·서보 켜짐, 그리퍼 호밍. 그리퍼에 커넥터가 없어야 한다")
+        print("[run] 로봇 연결: 전원·서보 켜짐, 그리퍼 호밍(그리퍼가 움직인다). dry도 같다(ADR-047)")
+        if input("[run] 양손 그리퍼가 비어 있는가? 비어 있으면 y: ").strip().lower() != "y":
+            raise SystemExit("[run] 그리퍼를 비운 뒤 다시 실행한다")
         robot.connect()
         if not robot.controller_ok():
             raise SystemExit("[run] 컨트롤 매니저가 Enabled가 아니다. fault는 사용자가 확인한 뒤 해제한다")
@@ -903,7 +983,7 @@ def build(args, stage: str) -> Context:
         listener.start()
         address = cfg["robot"]["address"]
         env = Rby1Env(robot, operator, mock=False, allow_real=sends, commands=sends,
-                      watchdog=lambda: Watchdog(address, safety.limits))
+                      watchdog=lambda: Watchdog(address, safety.limits), grip_close=safety.rule.close)
         ctx = Context(env, operator, model, port, safety, infer, cfg["task_prompt"], run, key, log, False,
                       teleop=teleop)
     ctx.stage, ctx.init = stage, args.init
@@ -956,7 +1036,8 @@ def mock_setup(output: Path) -> dict:
     demos.mkdir()
     operator = Operator(say=lambda _: None)
     driver = MockDriver(operator, verdicts=("1",), steps=25)
-    env = Rby1Env(robot, operator, mock=True, allow_real=False, commands=True, sleep=driver.tick, say=lambda _: None)
+    env = Rby1Env(robot, operator, mock=True, allow_real=False, commands=True, sleep=driver.tick, say=lambda _: None,
+                  grip_close=s.rule.close)
     items = []
     for i in range(2):
         operator.begin()

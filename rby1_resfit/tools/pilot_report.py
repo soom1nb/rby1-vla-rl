@@ -13,6 +13,8 @@ python -m rby1_resfit.tools.pilot_report --dataset-root DIR [--meta-dir DIR] [--
 6. motion   : per-joint step |a(t)-a(t-1)| x1.5 and tracking |q(t)-a(t-1)| x2 (p99.9, insert)
 7. port     : with --port, over_insertion, work envelope, d_on/d_off, alignment-start angle
               error (F3 cause baseline) and residual scale (--base-manifest or a proxy)
+8. full task: with --port, whole-episode EE box + margin and max_steps = ceil(1.2 x p95 length)
+              (one frame = one 30 Hz executor step) for safety.yaml full_task
 
 Only actual, explicitly successful, QA-approved Model M 1.2 data can yield
 candidates. Mock and failed recordings can still have timing and PNG diagnostics.
@@ -294,7 +296,30 @@ def port_geometry(episodes: list[Recorded], port, model, *, margin=0.01, right_m
     return out
 
 
-def safety_candidates(forces: dict, speed: dict, grips: dict, motions: dict, geometry: dict, manifest) -> dict:
+def full_task(episodes: list[Recorded], port, model, *, margin=0.01, right_margin=0.02) -> dict:
+    """Whole episodes, measured and commanded: hand B in the port frame, hand A in the base frame."""
+    if not episodes:
+        return {}
+    left, right = [], []
+    for ep in episodes:
+        poses = [*ep.q, *(model.target(q, act) for q, act in zip(ep.q, ep.action, strict=True))]
+        left.append(np.stack([port.error(model.fk(q))[:3] for q in poses]))
+        right.append(np.stack([model.fk(q, right=True)[:3, 3] for q in poses]))
+    left, right = np.concatenate(left), np.concatenate(right)
+    lengths = [len(ep.q) for ep in episodes]
+    return {
+        "left_min_m": (left.min(0) - margin).round(4).tolist(),
+        "left_max_m": (left.max(0) + margin).round(4).tolist(),
+        "right_min_m": (right.min(0) - right_margin).round(4).tolist(),
+        "right_max_m": (right.max(0) + right_margin).round(4).tolist(),
+        "max_steps": int(np.ceil(1.2 * np.percentile(lengths, 95))),
+        "episode_frames": _dist(lengths),
+    }
+
+
+def safety_candidates(
+    forces: dict, speed: dict, grips: dict, motions: dict, geometry: dict, manifest, whole: dict | None = None
+) -> dict:
     """Same keys as configs/safety.yaml. None where the data could not support a value."""
 
     def arm(key):
@@ -328,6 +353,8 @@ def safety_candidates(forces: dict, speed: dict, grips: dict, motions: dict, geo
             "action_scale_m": scale if scale is not None else geometry.get("proxy_scale_m"),
             "action_scale_source": "precompute manifest" if scale is not None else "proxy (no π0.5)",
         },
+        "full_task": {key: (whole or {}).get(key) for key in
+                      ("left_min_m", "left_max_m", "right_min_m", "right_max_m", "max_steps")},
     }
 
 
@@ -433,7 +460,7 @@ def main() -> None:
     speed = ee_speed(approved, ee_pos)
     print(speed)
 
-    grips, motions, geometry = {}, {}, {}
+    grips, motions, geometry, whole = {}, {}, {}, {}
     if approved and ee_pos is not None:
         ids = [m["episode_index"] for m, _ in _validated(approved)]
         recorded = load_recorded(args.dataset_root, review, meta_dir, ids)
@@ -452,15 +479,18 @@ def main() -> None:
             print({k: v for k, v in geometry.items() if k != "align_start_angle"})
             print("align-start tilt (deg)", geometry["align_start_angle"]["tilt_deg"])
             print("align-start roll (deg)", geometry["align_start_angle"]["roll_deg"])
+            print("## 8. full task box and max_steps (whole episodes)")
+            whole = full_task(recorded, Port.load(args.port), ModelM())
+            print(whole)
         else:
-            print("## 7. skipped: --port port.npz is required for geometry and angles")
+            print("## 7-8. skipped: --port port.npz is required for geometry, angles and the full-task box")
     manifest = json.loads(args.base_manifest.read_text()) if args.base_manifest else None
     if manifest and args.port:
         from rby1_resfit.executor.kinematics import Port
 
         if manifest.get("calibration_id") != Port.load(args.port).id:
             raise ValueError("Manifest uses a different port calibration")
-    candidates = safety_candidates(forces, speed, grips, motions, geometry, manifest)
+    candidates = safety_candidates(forces, speed, grips, motions, geometry, manifest, whole)
     print("## safety.yaml candidates (not approved)")
     print(json.dumps(candidates, indent=2, ensure_ascii=False))
 

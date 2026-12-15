@@ -27,6 +27,7 @@ class _MockCamera:
         self.cfg = cfg
         self.is_connected = False
         self._n = 0
+        self.latest_timestamp: float | None = None  # perf_counter capture time, as LeRobot cameras keep
 
     def connect(self, warmup: bool = True) -> None:
         self.is_connected = True
@@ -36,6 +37,7 @@ class _MockCamera:
         img = np.zeros((self.cfg.height, self.cfg.width, 3), dtype=np.uint8)
         img[..., 0] = self._n % 256
         img[: 8 + self._n % 32, :, 1] = 255
+        self.latest_timestamp = time.perf_counter()
         return img
 
     read = async_read

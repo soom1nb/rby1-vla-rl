@@ -44,6 +44,7 @@ class Rby1Env:
         allow_real: bool,
         commands: bool,
         watchdog: Callable[[], object] | None = None,
+        grip_close: float | None = None,
         fps: int = 30,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -65,6 +66,7 @@ class Rby1Env:
         self._moving = False
         self.sent = 0
         self.make_watchdog, self.watchdog = watchdog, None
+        self.grip_close = grip_close  # gate.close = pilot_report g_close
         operator.on_stop = self.interrupt
 
     # ----- Environment protocol -------------------------------------------------
@@ -89,6 +91,7 @@ class Rby1Env:
             if tries == 10:
                 raise SystemFault("no fresh robot state with this observation")
             tries += 1
+            self.beat()
             self.sleep(self.period / 10)
             start = self.clock()
             raw = self.robot.get_observation()
@@ -96,6 +99,7 @@ class Rby1Env:
         self._count = count
         arrays = sample.arrays
         state = np.array([raw[k] for k in JOINTS], dtype=np.float32)
+        oldest = start - CAMERA_AGE if self.is_mock else min(start, self._camera_time())
         self.beat()
         return Observation(
             state,
@@ -104,8 +108,15 @@ class Rby1Env:
             finite(arrays["torque"], (26,)),
             finite(arrays["gravity"], (26,)),
             finite(arrays["current"], (26,)),
-            start - CAMERA_AGE,
+            oldest,
         )
+
+    def _camera_time(self) -> float:
+        """Monotonic capture time of the oldest camera frame (G-03). The cameras stamp perf_counter."""
+        stamps = [getattr(cam, "latest_timestamp", None) for cam in self.robot.cameras.values()]
+        if len(stamps) != len(CAMERAS) or any(not isinstance(t, float) for t in stamps):
+            raise SystemFault("camera frame capture time unavailable")
+        return self.clock() - (time.perf_counter() - min(stamps))
 
     def step(self, command):
         """A key pressed since the last command ends the attempt before this one is sent."""
@@ -125,9 +136,9 @@ class Rby1Env:
 
     # ----- Watchdog ---------------------------------------------------------------
 
-    def arm(self) -> None:
-        """Start the watchdog before real commands. Mock and read-only sessions have none."""
-        if self.is_mock or not self.commands or self.watchdog is not None:
+    def arm(self, *, check_only: bool = False) -> None:
+        """Start the watchdog before real commands. dry arms it with check_only to verify it (F2-13)."""
+        if self.is_mock or not (self.commands or check_only) or self.watchdog is not None:
             return
         if self.make_watchdog is None:
             raise Rejected("Real commands need the independent watchdog")
@@ -168,7 +179,12 @@ class Rby1Env:
         elif not self.is_mock:
             raise Rejected("Real commands need an armed watchdog")
         self._moving = True
-        self.robot.send_action(dict(zip(JOINTS, command.tolist(), strict=True)))
+        try:
+            self.robot.send_action(dict(zip(JOINTS, command.tolist(), strict=True)))
+        except SystemFault:
+            if self.watchdog is not None:
+                self.watchdog.require()  # the watchdog's cancel can reject this send: that stop is F8 (G-04)
+            raise
         final = self.robot.resfit_take_command(list(JOINTS))
         self.sent += 1
         self._grip = np.array(final[14:], dtype=np.float64)
@@ -188,7 +204,9 @@ class Rby1Env:
         """Last commanded gripper targets. Re-commanding the measured jaw position would loosen the grip."""
         if self._grip is not None:
             return self._grip.copy()
-        return np.where(np.asarray(state[14:]) < 0.5, 0.0, 1.0)
+        if self.grip_close is None:
+            raise SystemFault("gripper threshold (safety.yaml gate.close) not set")
+        return np.where(np.asarray(state[14:]) < self.grip_close, 0.0, 1.0)
 
     def idle(self, seconds: float) -> None:
         end = self.clock() + seconds
@@ -250,15 +268,18 @@ class Rby1Env:
         """safety.yaml reset.ready_q for both arms (torso and head stay). '' or the reason it stopped."""
         return self.move_joints(model, limits, ready_q, speed)
 
-    def teleop_until_start(self, teleop, model, limits, *, timeout: float | None = None) -> str:
-        """Leader arm drives the robot until r. Return 'start', 'stop', 'quit' or 'timeout'."""
+    def teleop_until_start(self, teleop, model, limits, *, step=None, timeout: float | None = None) -> str:
+        """Leader arm drives the robot until r. Return 'start', 'stop', 'quit' or 'timeout'.
+
+        `step` is safety.yaml reset.teleop_step_rad: leader readings (and, first, the measured arm) set it.
+        """
         try:
-            return self._teleop(teleop, model, limits, timeout)
+            return self._teleop(teleop, model, limits, timeout, limits.step if step is None else step)
         except Exception:
             self.stop()
             raise
 
-    def _teleop(self, teleop, model, limits, timeout):
+    def _teleop(self, teleop, model, limits, timeout, step):
         teleop.request_reset()
         while not teleop.is_reset_complete():
             if self.operator.quit:
@@ -297,7 +318,7 @@ class Rby1Env:
                     action[name] = float(held[i])
             command = np.array([action[k] for k in JOINTS], dtype=np.float64)
             try:
-                check_reset(model, obs, previous, command, limits, age=self.clock() - obs.timestamp, step=limits.step)
+                check_reset(model, obs, previous, command, limits, age=self.clock() - obs.timestamp, step=step)
             except SystemFault:
                 self.stop()
                 raise

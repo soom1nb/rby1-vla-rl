@@ -1,5 +1,6 @@
 """Attach one frozen actor snapshot to a separately supplied environment."""
 
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -77,6 +78,8 @@ def run_attempt(
             raise ValueError("Calibration or mock flag differs from checkpoint")
         if not data["synthetic"] and data["task"] != prompt:
             raise ValueError("Task prompt differs from the demonstration prompt")
+        if rule is not None and data.get("alignment_rule") != asdict(rule):
+            raise ValueError("Alignment rule differs from the checkpoint's demonstrations")  # M2-02: snapshots too
         if mode == "train":
             mode = "warmup" if data["steps"] < data["schedule"]["learning_starts"] else "explore"
     if real and (env.is_mock or infer.checkpoint_id != ckpt_id):

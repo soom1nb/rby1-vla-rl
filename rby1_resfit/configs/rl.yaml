@@ -12,7 +12,7 @@ learner:
   actor_lr: 0.000005
   critic_lr: 0.0001
   target_noise: 0.25
-  noise_clip: 1.5
+  noise_clip: 3.0
   exploration_noise: 0.25
   warmup_scale: 0.5
   # Optional wrist correction (docs/07 §2-1). Off: both empty. To enable, list

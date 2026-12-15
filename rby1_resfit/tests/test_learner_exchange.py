@@ -197,7 +197,7 @@ class RetentionTests(unittest.TestCase):
             (d / "latest.json").write_text("{}")
             (d / "scores.json").write_text(json.dumps({
                 "ep000005.pt": {"success": 2, "valid": 4, "run_id": "a"},
-                "ep000010.pt": {"success": 1, "valid": 2, "run_id": "a"},
+                "ep000010.pt": {"success": 2, "valid": 4, "run_id": "a"},
                 "ep000020.pt": {"success": 3, "valid": 3, "run_id": "b"},
                 "ep000021.pt": {"success": 5, "valid": 3, "run_id": "a"},
                 "init.pt": {"success": 9, "valid": 9, "run_id": "a"},

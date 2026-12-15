@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -14,8 +15,14 @@ def episode_number(path: Path) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def wilson_lower(success: int, valid: int, z: float = 1.96) -> float:
+    rate = success / valid
+    margin = z * math.sqrt(rate * (1 - rate) / valid + z * z / (4 * valid * valid))
+    return (rate + z * z / (2 * valid) - margin) / (1 + z * z / valid)
+
+
 def best_evaluated(scores: Path, *, run_id=None) -> int | None:
-    """Highest success rate in eval_scores.json; ties go to the later snapshot."""
+    """Highest Wilson lower bound (95%) in eval_scores.json; ties go to the later snapshot."""
     if not scores.is_file():
         return None
     best = None
@@ -26,7 +33,7 @@ def best_evaluated(scores: Path, *, run_id=None) -> int | None:
         valid = int(row.get("valid", 0))
         if number is None or valid < 1 or not 0 <= int(row["success"]) <= valid:
             continue
-        key = (int(row["success"]) / valid, number)
+        key = (wilson_lower(int(row["success"]), valid), number)
         if best is None or key > best[0]:
             best = (key, number)
     return None if best is None else best[1]

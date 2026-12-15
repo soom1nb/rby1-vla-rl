@@ -56,6 +56,9 @@ class Limits:
             raise ValueError("Invalid safety limits")
 
 
+TORQUE_CURRENT = "torque/current"  # dry treats it as blocking: shared, never retyped (F2-06)
+
+
 def _joints(model, obs, previous, proposed, limits, step):
     q = finite(obs.q, (26,))
     a, prev = finite(proposed, (16,)), finite(previous, (16,))
@@ -74,7 +77,7 @@ def _joints(model, obs, previous, proposed, limits, step):
     if np.any(np.abs(tau[arms]) > limits.torque) or np.any(
         np.abs(finite(obs.current, (26,))[arms]) > limits.current
     ):
-        raise Rejected("torque/current")
+        raise Rejected(TORQUE_CURRENT)
     return q, a, prev
 
 

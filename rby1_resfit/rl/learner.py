@@ -35,7 +35,7 @@ class LearnerConfig:
     critic_lr: float = 1e-4
     # Express all noise scales as fractions of the per-axis action scale.
     target_noise: float = 0.25
-    noise_clip: float = 1.5
+    noise_clip: float = 3.0
     exploration_noise: float = 0.25
     warmup_scale: float = 0.5
     # Optional wrist correction about port axes (0=x, 1=y, 2=z), off by
