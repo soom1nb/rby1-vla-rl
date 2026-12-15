@@ -288,6 +288,28 @@ class StartCatalogueTests(unittest.TestCase):
             with self.assertRaises(Rejected):
                 check(obs)
 
+    def test_ab_plan_from_an_evaluation_catalogue(self):
+        from rby1_resfit.tools import ab_assign
+
+        model = ModelM()
+        port, _, _ = mock_setup(model)
+        obs = Mock(model).observe()
+        ref = sample_starts.entry(model, port, obs.q, obs.state, 3, 10)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            port.save(root / "port.npz")
+            data = {"split": "evaluation", "rule": {}, "task": sample_starts.task(), "calibration_id": port.id,
+                    "starts": [ref], "excluded_seeds": [ref["seed"] + 1]}
+            (root / "eval.json").write_text(json.dumps(data))
+            argv = ["ab_assign", "plan", str(root / "plan"), "--pairs", "1", "--seed", "3",
+                    "--catalogue", str(root / "eval.json"), "--calibration", str(root / "port.npz")]
+            with patch("sys.argv", argv), patch("builtins.print"):
+                ab_assign.main()
+            trials = json.loads((root / "plan/ab_key.json").read_text())["trials"]
+            self.assertEqual({(t["start_id"], t["reset_seed"]) for t in trials}, {(ref["id"], ref["seed"])})
+            with patch("sys.argv", argv[:-2]), self.assertRaises(SystemExit), patch("sys.stderr"):
+                ab_assign.main()
+
 
 class AttemptVideoTests(unittest.TestCase):
     def test_frames_match_commands_and_files_are_not_overwritten(self):

@@ -8,7 +8,7 @@ Stages and what each one needs before it runs:
     base_only  dry passed. π0.5 alone (residual 0).
     zero       base_only passed. The untrained actor of init.pt: every a_exec must equal a_base.
     train      zero passed. Repeated attempts with the learner's newest actor snapshot.
-    eval, ab   zero passed. Deterministic actor; ab runs an ab_assign plan blind.
+    eval, ab   zero passed. Deterministic actor; ab runs an ab_assign plan blind and writes its scores.csv.
     full       zero passed. The whole task with the regrasp gate (ADR-035), π0.5 alone or with --checkpoint.
 "Passed" means a completed record in runs/stage_log.jsonl with the same code (git commit and
 local changes), safety.yaml values, port calibration, π0.5 checkpoint and init.pt, whose evidence
@@ -18,15 +18,19 @@ mock, dry, base_only or zero again revokes the passes after it. A mock pass is k
 Every stage that connects to the robot is run by the user (ADR-024) and needs --real, robot.yaml
 executor.allow_real: true and an approved safety.yaml (docs/08 §0). --mock runs one stage with
 stand-ins and never reads or writes the stage log; `mock-setup` writes the files it needs.
+
+Every attempt records front and left video. train, eval and ab take a start catalogue from
+tools.sample_starts (--catalogue with four --start-tolerance values): the reference is shown
+before the reset and a start outside the tolerance is refused before the first command.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import time
 from collections import Counter
@@ -41,6 +45,9 @@ from ..rl.train import digest
 from ..safety.checks import Rejected, SystemFault, check
 from ..safety.config import DEFAULT as SAFETY
 from ..safety.config import Incomplete, load_safety, mock_values
+from ..tools.episode_logger import EpisodeVideo
+from ..tools.sample_starts import StartCheck
+from ..tools.sample_starts import load as load_catalogue
 from .kinematics import ModelM, Port
 from .operator import HELP, Operator
 from .pi05_client import ChunkPolicy, Pi05
@@ -60,9 +67,6 @@ MOCK_PROMPT = "mock left insertion"
 # reach an alignment pose (connecting homes the gripper), so workspace, step
 # and speed rejections of π0.5 proposals are reported but do not fail it.
 DRY_BLOCKING = ("torque/current",)
-# Columns of ab_assign scores.csv, so rows can be pasted there.
-AB_COLUMNS = ("trial", "pair", "start_id", "reset_seed", "order", "label", "result", "failure_code", "steps",
-              "safety_events", "front_video", "left_video", "note")
 ZERO_CHECK = "Nonzero proposal in zero check"
 
 
@@ -180,6 +184,8 @@ class Spec:
     full_task: bool = False
     zero: bool = False
     extra: dict = field(default_factory=dict)
+    start: dict | None = None  # start catalogue reference checked before the first command
+    video_root: Path | None = None  # video paths are relative to it (default: the run folder)
 
 
 @dataclass
@@ -210,6 +216,9 @@ class Context:
     last_end: float | None = None
     ready_at: float | None = None
     records: Path | None = None
+    starts: dict | None = None  # catalogue references by id
+    tolerance: list | None = None
+    catalogue: str | None = None  # sha256 of the catalogue file
 
     def wait(self, seconds: float = 0.05) -> None:
         self.env.beat()
@@ -335,31 +344,42 @@ def attempt(ctx: Context, spec: Spec):
         record["reset_s"] = round(ctx.ready_at - ctx.last_end, 3)
     if ctx.ready_at is not None:
         record["wait_s"] = round(started - ctx.ready_at, 3)
+    check = None
+    if spec.start is not None:
+        check = StartCheck(spec.start, ctx.tolerance, ctx.model)
+        record.update(start_id=spec.start["id"], reset_seed=spec.start["seed"], start_errors=check.errors)
+    root = spec.video_root or ctx.run
+    folder = root / "video" / "_".join((*spec.folder.relative_to(ctx.run).parts, spec.name, str(time.time_ns())))
+    folder.mkdir(parents=True)
+    video = EpisodeVideo(folder)
     ctx.phase("attempt")
     ep, notes = None, {}
     try:
         ctx.env.arm()
         try:
-            ep = run_attempt(
-                ctx.env,
-                ctx.model,
-                ctx.port,
-                ctx.safety.limits,
-                ctx.infer,
-                ctx.prompt,
-                checkpoint=spec.checkpoint,
-                output=None,
-                seed=[ctx.seed, ctx.count],
-                mode=spec.mode,
-                real=not ctx.mock,
-                device=ctx.device,
-                max_steps=ctx.safety.max_steps,
-                rule=ctx.safety.rule,
-                episode_id=spec.name,
-                full_task=spec.full_task,
-                zero_required=spec.zero,
-                notes=notes,
-            )
+            with video:
+                ep = run_attempt(
+                    ctx.env,
+                    ctx.model,
+                    ctx.port,
+                    ctx.safety.limits,
+                    ctx.infer,
+                    ctx.prompt,
+                    checkpoint=spec.checkpoint,
+                    output=None,
+                    seed=[ctx.seed, ctx.count],
+                    mode=spec.mode,
+                    real=not ctx.mock,
+                    device=ctx.device,
+                    max_steps=ctx.safety.max_steps,
+                    rule=ctx.safety.rule,
+                    episode_id=spec.name,
+                    full_task=spec.full_task,
+                    zero_required=spec.zero,
+                    notes=notes,
+                    start_check=check,
+                    video=video,
+                )
         finally:
             ctx.env.disarm()
         record["result"] = "x" if ep is None else ""
@@ -384,6 +404,10 @@ def attempt(ctx: Context, spec: Spec):
         record.update(result="x", reason=f"error: {type(exc).__name__}: {exc}", system_fault=True)
     record.update({k: v for k, v in notes.items() if v is not None})
     record["attempt_s"] = round(ctx.clock() - started, 3)
+    if video.index and video.error is None and not video.worker.is_alive():
+        record.update(video.evidence(root), video_frames=len(video.index))
+    elif not video.index:
+        shutil.rmtree(folder)
     if record.get("system_fault"):
         ctx.say(f"[run] 무효(x)로 기록하고 정지했다: {record['reason']}. 확인한 뒤 t 또는 r")
     if ep is not None:
@@ -411,10 +435,26 @@ def attempt(ctx: Context, spec: Spec):
     return record, ep
 
 
-def series(ctx: Context, make_spec, attempts: int | None, after=None) -> list[dict]:
+def next_start(ctx: Context, folder: Path) -> dict | None:
+    """Catalogue references in turn; a refused start keeps its reference."""
+    if not ctx.starts:
+        return None
+    refs = list(ctx.starts.values())
+    return refs[_count(folder) % len(refs)]
+
+
+def show_start(ctx: Context, ref: dict | None) -> None:
+    if ref is not None:
+        ctx.say(f"[run] 시작 자세 {ref['id']}: 시연 에피소드 {ref['episode']} 프레임 {ref['frame']}. "
+                f"지그·보드·커넥터 위치와 파지 방향을 이 프레임에 맞춘 뒤 r")
+
+
+def series(ctx: Context, make_spec, attempts: int | None, after=None, before=None) -> list[dict]:
     """Attempts until `attempts` valid (0/1) results, q, or make_spec returns None."""
     records, valid = [], 0
     while attempts is None or valid < attempts:
+        if before is not None:
+            before()
         if not wait_start(ctx):
             break
         ctx.ready_at = ctx.clock()
@@ -545,7 +585,7 @@ def stage_train(ctx: Context, episodes: int | None) -> dict:
             "lag": n - 1 - data["episodes"],
             "learner_wait_s": round(ctx.clock() - start, 3),
         }
-        return Spec("train", path, online, f"{n:06d}", extra=extra)
+        return Spec("train", path, online, f"{n:06d}", extra=extra, start=next_start(ctx, online))
 
     def after(record, ep):
         if ep is None:
@@ -557,7 +597,7 @@ def stage_train(ctx: Context, episodes: int | None) -> dict:
         if ctx.service is not None:
             ctx.service.poll()
 
-    return summarize(series(ctx, make_spec, episodes, after))
+    return summarize(series(ctx, make_spec, episodes, after, lambda: show_start(ctx, next_start(ctx, online))))
 
 
 def stage_eval(ctx: Context, checkpoint: Path | None, attempts: int) -> dict:
@@ -574,8 +614,9 @@ def stage_eval(ctx: Context, checkpoint: Path | None, attempts: int) -> dict:
         if ctx.exchange is not None and run_id:
             ctx.exchange.publish_scores(ctx.run, run_id)  # the learner keeps the best evaluated snapshot
 
-    return summarize(series(ctx, lambda: Spec("eval", checkpoint, folder, f"{_count(folder) + 1:06d}", extra=extra),
-                            attempts, after))
+    return summarize(series(ctx, lambda: Spec("eval", checkpoint, folder, f"{_count(folder) + 1:06d}", extra=extra,
+                                              start=next_start(ctx, folder)),
+                            attempts, after, lambda: show_start(ctx, next_start(ctx, folder))))
 
 
 def stage_full(ctx: Context, checkpoint: Path | None, attempts: int) -> dict:
@@ -589,47 +630,45 @@ def stage_full(ctx: Context, checkpoint: Path | None, attempts: int) -> dict:
 
 
 def stage_ab(ctx: Context, plan_dir: Path, checkpoint: Path) -> dict:
-    """Blind A/B from ab_assign: the screen shows only the label and start condition (docs/10 §2)."""
+    """Blind A/B over an ab_assign plan: the screen shows only the label and start condition (docs/10 §2).
+
+    Results go into the plan's scores.csv in order, bound to this setup (evaluation_setup.json), with
+    neutral notes. A rerun resumes at the first unscored trial after checking the earlier rows against
+    cycle_log.jsonl.
+    """
+    from .evaluation import BlindSchedule
+    from .evaluation import records as logged
+
     check_actor(ctx, checkpoint)
-    trials = json.loads((plan_dir / "ab_key.json").read_text())["trials"]
-    sheet = ctx.run / "ab_runs.csv"
-    done = set()
-    if sheet.is_file():
-        with sheet.open(newline="") as f:
-            done = {int(r["trial"]) for r in csv.DictReader(f)}
+    binding = {"mock": ctx.mock, "safety": ctx.safety.digest, "calibration": ctx.port.id, "pi05": ctx.key["pi05"],
+               "init": ctx.key["init"], "checkpoint": digest(checkpoint), "max_steps": ctx.safety.max_steps,
+               "catalogue": ctx.catalogue, "tolerance": ctx.tolerance}
+    schedule = BlindSchedule(plan_dir, ctx.starts, binding, logged(ctx.run, "ab"))
     records = []
-    for trial in (t for t in trials if t["trial"] not in done):
-        public = {k: trial[k] for k in AB_COLUMNS[:6]}  # never the policy
+    while schedule.next < len(schedule.key):
+        trial = schedule.key[schedule.next]
+        public = {k: trial[k] for k in ("trial", "pair", "start_id", "reset_seed", "order")}  # never the policy
+        ref = ctx.starts[trial["start_id"]] if ctx.starts else None
         while True:
-            ctx.say(f"[ab] 시행 {trial['trial']}/{len(trials)}  라벨 {trial['label']}  시작 조건 {trial['start_id']} "
+            ctx.say(f"[ab] 시행 {trial['trial']}/{len(schedule.key)}  라벨 {trial['label']}  시작 조건 {trial['start_id']} "
                     f"(reset_seed {trial['reset_seed']}). 이 조건으로 리셋한 뒤 r")
+            show_start(ctx, ref)
             if not wait_start(ctx):
                 return _ab_summary(records)
             ctx.ready_at = ctx.clock()
             base = trial["policy"] == "base"
             spec = Spec("base_only" if base else "eval", None if base else checkpoint, ctx.run / "ab",
-                        f"trial{trial['trial']:03d}", label=trial["label"], extra={"trial": trial["trial"]})
+                        f"trial{trial['trial']:03d}", label=trial["label"], extra={**public, "plan": schedule.plan},
+                        start=ref, video_root=plan_dir)
             record, _ = attempt(ctx, spec)
             if record["result"] != "not_started":
                 break
         records.append(record)
-        new = not sheet.is_file()
-        with sheet.open("a", newline="") as f:
-            writer = csv.DictWriter(f, AB_COLUMNS)
-            if new:
-                writer.writeheader()
-            writer.writerow({
-                **public,
-                "result": record["result"],
-                "failure_code": record.get("failure_code", ""),
-                "steps": record.get("steps", ""),
-                "safety_events": record.get("f8_reason", ""),
-                "front_video": "",
-                "left_video": "",
-                "note": record.get("reason", "") or Path(record.get("file", "")).name,
-            })
+        schedule.record(record)
         if ctx.operator.quit:
             break
+    if schedule.next == len(schedule.key):
+        ctx.say("[ab] 모든 시행을 기록했다. 판정자에게는 scores.csv와 video/만 전달한다")
     return _ab_summary(records)
 
 
@@ -755,6 +794,19 @@ def build(args, stage: str) -> Context:
     if not checkpoint_id:
         raise SystemExit("[run] --checkpoint-id(π0.5 서버가 서빙하는 체크포인트 이름)가 필요하다")
     key = stage_key(safety, port, checkpoint_id, args.init, args.mock)
+    catalogue, tolerance = getattr(args, "catalogue", None), getattr(args, "start_tolerance", None)
+    starts = None
+    if (catalogue is None) != (tolerance is None):
+        raise SystemExit("[run] --catalogue와 --start-tolerance(실측 양수 4개)는 함께 쓴다")
+    if catalogue is not None:
+        try:
+            data = load_catalogue(catalogue, "evaluation" if stage == "ab" else "train", ModelM(), port)
+            StartCheck(data["starts"][0], tolerance, ModelM())
+        except (ValueError, KeyError) as exc:
+            raise SystemExit(f"[run] 시작 자세 목록 거부: {exc}") from exc
+        if data["rule"] != asdict(safety.rule):
+            raise SystemExit("[run] 시작 자세 목록의 정렬 규칙이 safety.yaml gate와 다르다")
+        starts = {ref["id"]: ref for ref in data["starts"]}
     log = None
     if not args.mock:
         log = StageLog(STAGE_LOG)
@@ -820,6 +872,8 @@ def build(args, stage: str) -> Context:
         ctx = Context(env, operator, model, port, safety, infer, cfg["task_prompt"], run, key, log, False,
                       teleop=teleop)
     ctx.stage, ctx.init = stage, args.init
+    ctx.starts, ctx.tolerance = starts, tolerance
+    ctx.catalogue = None if catalogue is None else digest(catalogue)
     ctx.count, ctx.device, ctx.seed = count, args.device, args.seed
     if stage in ("train", "eval") and args.learner:
         from .exchange import Exchange
@@ -963,6 +1017,11 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--rl-config", type=Path, help="mock only: learner config")
         if name == "ab":
             s.add_argument("--ab-dir", type=Path, required=True, help="folder with ab_key.json from ab_assign plan")
+        if name in ("train", "eval", "ab"):
+            s.add_argument("--catalogue", type=Path,
+                           help="start catalogue from tools.sample_starts: train split for train/eval, evaluation for ab")
+            s.add_argument("--start-tolerance", type=float, nargs=4, metavar=("XYZ_M", "ROT_RAD", "JOINT_RAD", "GRIP"),
+                           help="measured positive tolerances of the manual start, required with --catalogue")
     return p
 
 

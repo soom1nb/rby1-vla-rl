@@ -1,6 +1,7 @@
-"""robot_run without a robot: refusals, the stage chain and its evidence, mock stages, Q6."""
+"""robot_run without a robot: refusals, the stage chain and its evidence, mock stages, Q6, A/B binding, starts."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import unittest
@@ -187,6 +188,30 @@ class RobotRunTests(unittest.TestCase):
         self.assertEqual((early["result"], quit["result"]), ("x", "x"))
         self.assertIn("alignment", early["reason"])
 
+    def test_full_task_export_requires_stage_review(self):
+        from rby1_resfit.executor.evaluation import export_full
+        from rby1_resfit.tools import ab_assign
+
+        self.mock("full", "fullreview", "--attempts", 1, "--mock-steps", 25, "--checkpoint", self.files["init.pt"])
+        self.mock("full", "fullreview", "--attempts", 1, "--mock-steps", 25, "--mock-verdicts", "00")
+        run, output = self.root / "fullreview", self.root / "full.csv"
+        residual, base = lines(run / "cycle_log.jsonl")
+        self.assertEqual((residual["result"], base["failure_code"]), ("1", "F0"))
+        with self.assertRaisesRegex(ValueError, "Review both"):
+            export_full(run, output, {}, mock=True)
+        names = [Path(r["front_video"]).parent.name for r in (residual, base)]
+        with self.assertRaisesRegex(ValueError, "contradicts"):
+            export_full(run, output, {names[0]: {"through": "insert"}, names[1]: {"through": "align"}}, mock=True)
+        review = {names[0]: {"through": "insert"}, names[1]: {"through": "none", "note": "missed the grasp"}}
+        summary = export_full(run, output, review, mock=True)
+        self.assertEqual(tuple(summary["residual_sync"]["stages"]), ab_assign.STAGES)
+        self.assertEqual(summary["residual_sync"]["stages"]["head_grasp"]["overall"]["rate"], 1)
+        self.assertEqual(summary["base_sync"]["stages"]["pickup"]["overall"]["rate"], 0)
+        rows = ab_assign._rows(output, ab_assign.FULL)
+        self.assertEqual(rows[0]["residual_on_step"], str(residual["alignment_step"]))
+        with self.assertRaisesRegex(ValueError, "No matching"):
+            export_full(run, output, review, mock=False)
+
     def test_unexpected_error_is_invalid_and_the_session_continues(self):
         calls = []
         original = robot_run.run_attempt
@@ -203,17 +228,65 @@ class RobotRunTests(unittest.TestCase):
         self.assertEqual([r["result"] for r in cycle], ["x", "1", "1"])
         self.assertEqual(cycle[0]["reason"], "error: RuntimeError: injected")
 
-    def test_ab_is_blind(self):
-        from rby1_resfit.tools.ab_assign import plan
+    def test_ab_is_blind_bound_and_resumable(self):
+        from rby1_resfit.tools import ab_assign
 
-        plan(self.root / "abplan", 2, 7)
-        out = self.mock("ab", "abrun", "--ab-dir", self.root / "abplan", "--checkpoint", self.files["init.pt"])
+        plan = self.root / "abplan"
+        ab_assign.plan(plan, 2, 7)
+        ab = ("ab", "abrun", "--ab-dir", plan, "--checkpoint", self.files["init.pt"])
+        out = self.mock(*ab, "--mock-verdicts", "1,q")
         self.assertNotIn("residual", out)
         self.assertNotIn("policy", out)
-        rows = (self.root / "abrun/ab_runs.csv").read_text().splitlines()
-        self.assertEqual(rows[0].split(","), list(robot_run.AB_COLUMNS))
-        self.assertEqual(len(rows), 5)
         self.assertNotIn("max_residual_q", out)
+        other = write_safety(self.root, **{"stages.zero_attempts": 9})
+        with self.assertRaisesRegex(ValueError, "setup changed"):
+            run_main("ab", "--mock", "--run", self.root / "abrun", "--calibration", self.files["port.npz"],
+                     "--safety", other, "--init", self.files["init.pt"], "--ab-dir", plan,
+                     "--checkpoint", self.files["init.pt"])
+        self.mock(*ab)
+        rows = ab_assign._rows(plan / "scores.csv", ab_assign.SCORES)
+        self.assertEqual([r["result"] for r in rows], ["1", "x", "1", "1"])
+        self.assertEqual(rows[1]["note"], "operator x")
+        for row in rows:
+            if row["result"] != "x":
+                self.assertTrue(all((plan / row[k]).is_file() for k in ("front_video", "left_video")))
+                self.assertNotIn("eval", row["front_video"] + row["left_video"])
+        cycle = lines(self.root / "abrun/cycle_log.jsonl")
+        self.assertEqual([r["trial"] for r in cycle], [1, 2, 3, 4])
+        sheet = plan / "scores.csv"
+        sheet.write_text(sheet.read_text().replace(rows[0]["front_video"], "wrong.mp4"))
+        with self.assertRaisesRegex(ValueError, "Prior score"):
+            self.mock(*ab)
+
+    def test_start_catalogue_is_checked_before_the_first_command(self):
+        from rby1_resfit.executor.kinematics import ModelM, Port
+        from rby1_resfit.executor.run import Mock
+        from rby1_resfit.tools import sample_starts
+
+        model, port = ModelM(), Port.load(self.files["port.npz"])
+        obs = Mock(model).observe()
+        catalogue = self.root / "train_starts.json"
+        catalogue.write_text(json.dumps({
+            "split": "train", "rule": dataclasses.asdict(load_safety(self.files["safety.yaml"]).rule),
+            "task": sample_starts.task(), "calibration_id": port.id, "excluded_seeds": [],
+            "starts": [sample_starts.entry(model, port, obs.q, obs.state, 0, 10)]}))
+        learner = ("--checkpoint", self.files["init.pt"], "--attempts", 1)
+        with self.assertRaisesRegex(SystemExit, "start-tolerance"):
+            self.mock("eval", "cat0", *learner, "--catalogue", catalogue)
+        with self.assertRaisesRegex(SystemExit, "목록 거부"):
+            self.mock("ab", "cat0", "--ab-dir", self.root, "--checkpoint", self.files["init.pt"],
+                      "--catalogue", catalogue, "--start-tolerance", 1, 1, 1, 1)
+        self.mock("eval", "cat1", *learner, "--catalogue", catalogue, "--start-tolerance", 10, 10, 10, 10)
+        (record,) = lines(self.root / "cat1/cycle_log.jsonl")
+        self.assertEqual((record["result"], record["start_id"]), ("1", catalogue_id := record["start_id"]))
+        self.assertTrue(record["start_errors"] and all(len(e) == 4 for e in record["start_errors"]))
+        self.assertTrue((self.root / "cat1" / record["front_video"]).is_file())
+        self.mock("eval", "cat2", *learner, "--catalogue", catalogue, "--start-tolerance", 1e-9, 1e-9, 1e-9, 1e-9)
+        refused = lines(self.root / "cat2/cycle_log.jsonl")
+        self.assertTrue(refused and all(r["result"] == "not_started" for r in refused))
+        self.assertIn("Manual reset outside tolerance", refused[0]["reason"])
+        self.assertEqual(refused[0]["start_id"], catalogue_id)
+        self.assertFalse((self.root / "cat2/video").exists() and any((self.root / "cat2/video").iterdir()))
 
 
 if __name__ == "__main__":

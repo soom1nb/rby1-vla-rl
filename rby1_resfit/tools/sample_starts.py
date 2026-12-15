@@ -11,7 +11,7 @@ from scipy.spatial.transform import Rotation
 
 from ..data.qa_episodes import read_frames, review_episodes, task_prompts
 from ..executor.kinematics import ModelM, Port, finite
-from ..executor.stage_detector import Rule, StageDetector
+from ..executor.stage_detector import StageDetector
 from ..safety.checks import Rejected
 
 

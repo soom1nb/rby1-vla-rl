@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 POLICIES = ("base", "residual")
-STAGES = ("pickup", "handover", "approach", "align", "insert")
+STAGES = ("pickup", "head_grasp", "handover", "approach", "align", "insert")
 ASSIGNMENT = ("trial", "pair", "start_id", "reset_seed", "order", "label")
 OBSERVATIONS = ("result", "failure_code", "steps", "safety_events", "front_video", "left_video", "note")
 SCORES = ASSIGNMENT + OBSERVATIONS
@@ -247,12 +247,23 @@ def main():
     create.add_argument("--full-trials", type=int, default=10)
     create.add_argument("--starts", type=Path, help="JSON object mapping held-out scene IDs to reset seeds")
     create.add_argument("--training-seeds", type=Path, help="JSON list of seeds to exclude")
+    create.add_argument("--catalogue", type=Path, help="evaluation start catalogue from tools.sample_starts")
+    create.add_argument("--calibration", type=Path, help="port.npz the catalogue was built with")
     commands.add_parser("score").add_argument("folder", type=Path)
     commands.add_parser("full").add_argument("sheet", type=Path)
     args = parser.parse_args()
     if args.command == "plan":
         starts = json.loads(args.starts.read_text()) if args.starts else None
         exclude = json.loads(args.training_seeds.read_text()) if args.training_seeds else []
+        if args.catalogue:
+            if args.starts or args.training_seeds or not args.calibration:
+                parser.error("--catalogue needs --calibration and replaces --starts and --training-seeds")
+            from ..executor.kinematics import ModelM, Port
+            from .sample_starts import load
+
+            data = load(args.catalogue, "evaluation", ModelM(), Port.load(args.calibration))
+            starts = {item["id"]: item["seed"] for item in data["starts"]}
+            exclude = data["excluded_seeds"]
         if not isinstance(exclude, list) or any(type(s) is not int for s in exclude):
             parser.error("Expected an integer list in --training-seeds")
         plan(args.folder, args.pairs, args.seed, args.full_trials, starts, exclude)
