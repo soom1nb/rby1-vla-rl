@@ -412,8 +412,10 @@ class Integration(unittest.TestCase):
             agent.actor[-1].bias.fill_(0.5)
         infer = Stub(wraps=self.policy.infer)
         preview = FullTaskPreview(self.model, self.port, ChunkPolicy(infer, "connector"), agent)
-        for _ in range(2):
-            base, command, dx = preview.propose(self.obs)
+        for grips in [(1., 0.)] * 3 + [(0., 1.)] * 3 + [(1., 0.)] * 4:
+            state = self.obs.state.copy()
+            state[14:] = grips
+            base, command, dx = preview.propose(replace(self.obs, state=state))
             np.testing.assert_array_equal(command, base)
             self.assertFalse(dx.any())
         base, command, dx = preview.propose(self.obs)

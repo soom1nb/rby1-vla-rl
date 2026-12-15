@@ -34,8 +34,12 @@ class Rule:
 
 
 class StageDetector:
-    def __init__(self, rule=Rule()):
+    def __init__(self, rule=Rule(), *, require_regrasp=False):
         self.rule = rule
+        # Only full runs see the left -> right -> left handover. Jig starts
+        # have no such history. Never arm correction at the first left grasp.
+        self.phase = 0 if require_regrasp else 3
+        self._stable = 0
         self.active = False
         self.failure = ""
         self._on = self._dropped = self._far = 0
@@ -46,6 +50,18 @@ class StageDetector:
         right, left = finite(state, (16,))[14:]
         d = np.linalg.norm(finite(position_error, (3,)))
         r = self.rule
+        if self.phase < 3:
+            expected = (
+                r.holding(left) and right > r.opened,
+                right < r.close and left > r.opened,
+                r.holding(left) and right > r.opened,
+            )[self.phase]
+            self._stable = self._stable + 1 if expected else 0
+            if self._stable >= r.n_on:
+                self.phase += 1
+                self._stable = 0
+            if self.phase < 3:
+                return False
         if not self.active:
             ready = right > r.opened and r.holding(left) and d < r.near
             self._on = self._on + 1 if ready else 0
