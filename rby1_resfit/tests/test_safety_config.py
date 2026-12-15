@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
+from rby1_resfit.rl.learner import LearnerConfig
 from rby1_resfit.safety.config import DEFAULT, Incomplete, load_safety, mock_values
 
 
@@ -67,6 +68,14 @@ class SafetyFileTests(unittest.TestCase):
             load_safety(write_safety(self.folder, **{"limits.max_pause_s": 0.8}))
         with self.assertRaises(ValueError):
             load_safety(write_safety(self.folder, **{"limits.torque_nm": {"right": [1.0] * 6, "left": [1.0] * 7}}))
+
+    def test_learner_limits_must_match(self):
+        s = load_safety(write_safety(self.folder))
+        s.check_learner(LearnerConfig())
+        with self.assertRaises(ValueError):
+            s.check_learner(LearnerConfig(action_scale=(0.003, 0.002, 0.003)))
+        with self.assertRaises(ValueError):
+            s.check_learner(LearnerConfig(rotation_axes=(0,), rotation_scale=(0.01,)))
 
     def test_hold_time_must_be_one_second(self):
         for value in (0.9, 2.0, 600.0):

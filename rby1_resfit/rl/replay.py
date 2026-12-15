@@ -8,7 +8,10 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 
 # Per-frame quantities are saved once. At step t, rotation maps port XYZ to
-# the EE frame, and jpinv maps EE translation to left-arm joint offsets.
+# the EE frame, and jpinv maps EE translation to left-arm joint offsets. With
+# the optional rotation residual jpinv gains one column per port axis (7x4 or
+# 7x5) and dx_res the matching angles. Every episode of a replay has one width.
+RESIDUAL_WIDTHS = (3, 4, 5)
 OBS_SHAPES = {
     "state": (16,),
     "base": (16,),
@@ -36,6 +39,12 @@ def check_rotation(rotation: np.ndarray) -> None:
         and np.allclose(np.linalg.det(rotation), 1.0, atol=1e-4)
     ):
         raise ValueError("Expected proper port-to-EE rotation matrices")
+
+
+def obs_shapes(width: int = 3) -> dict[str, tuple[int, ...]]:
+    if width not in RESIDUAL_WIDTHS:
+        raise ValueError("Residual width must be 3 (XYZ) plus at most two rotation axes")
+    return {**OBS_SHAPES, "jpinv": (7, width)}
 
 
 def _positive_int(value: int) -> bool:
@@ -71,6 +80,10 @@ class Episode:
     failure_code: str = ""
     calibration_id: str = ""
     source: str = "mock"
+
+    @property
+    def width(self) -> int:
+        return int(np.shape(self.jpinv)[-1])
 
     def __post_init__(self):
         for key in ("terminated", "truncated"):
@@ -114,8 +127,11 @@ class Episode:
         if reward[-1] and (self.truncated or self.failure_code):
             raise ValueError("A timeout or failure cannot be successful")
         if self.failure_code:
-            if self.failure_code not in {"F2", "F3", "F4", "F5", "F6", "F7", "F8"}:
-                raise ValueError("Only F2–F8 are valid insertion failure codes")
+            codes = {"F2", "F3", "F4", "F5", "F6", "F7", "F8"}
+            if self.source in ("evaluation", "mock"):
+                codes.update(("F0", "F1"))  # full-task runs fail before alignment too
+            if self.failure_code not in codes:
+                raise ValueError("Invalid failure code for this episode source")
             if (self.failure_code == "F7") != self.truncated:
                 raise ValueError("F7 must correspond to a timeout")
 
@@ -124,10 +140,11 @@ class Episode:
             snapshot.setflags(write=False)
             object.__setattr__(self, key, snapshot)
 
-        shapes = {k: (t + 1, *s) for k, s in OBS_SHAPES.items() if k != "images"}
+        width = np.shape(self.jpinv)[-1] if np.ndim(self.jpinv) == 3 else 0
+        shapes = {k: (t + 1, *s) for k, s in obs_shapes(width).items() if k != "images"}
         shapes.update(action=(t, 16), reward=(t,))
         if self.dx_res is not None:
-            shapes["dx_res"] = (t, 3)
+            shapes["dx_res"] = (t, width)
         for key, shape in shapes.items():
             store(key, finite_array(getattr(self, key), shape, key))
         check_rotation(self.rotation)
@@ -180,6 +197,7 @@ class Replay:
         self._index = None
         self._size = 0
         self.setup: tuple[str, str] | None = None
+        self.width: int | None = None
 
     def __len__(self):
         return self._size
@@ -188,7 +206,9 @@ class Replay:
         setup = (episode.checkpoint_id, episode.calibration_id)
         if self.setup is not None and setup != self.setup:
             raise ValueError("Rebuild replay after a checkpoint or calibration change")
-        self.setup = setup
+        if self.width is not None and episode.width != self.width:
+            raise ValueError("All episodes of a replay need the same residual width")
+        self.setup, self.width = setup, episode.width
         self._index = None
         self._episodes.append(episode)
         self._size += len(episode)
@@ -216,7 +236,8 @@ class Replay:
         starts = indices - offsets[episode_ids]
 
         batch = {}
-        for key, shape in OBS_SHAPES.items():
+        shapes = obs_shapes(self.width)
+        for key, shape in shapes.items():
             dtype = np.uint8 if key == "images" else np.float32
             batch[key] = np.empty((count, *shape), dtype)
             batch["next_" + key] = np.empty_like(batch[key])
@@ -228,7 +249,7 @@ class Replay:
             end = min(start + self.n_step, len(ep))
             steps = end - start
             # Retrieve *all* target inputs at t + steps, including J+ and R.
-            for key in OBS_SHAPES:
+            for key in shapes:
                 frames = getattr(ep, key)
                 batch[key][row] = frames[start]
                 batch["next_" + key][row] = frames[end]
@@ -242,13 +263,18 @@ class Replay:
 def mixed_batch(
     offline: Replay, online: Replay, batch_size: int, rng: np.random.Generator
 ) -> dict[str, np.ndarray]:
-    """ResFiT Algorithm 1, line 12. Draw equal counts from both pools."""
+    """Alg1 L11-12: draw equal counts from both pools."""
     if not _positive_int(batch_size) or batch_size % 2:
         raise ValueError("Symmetric sampling requires a positive even batch size")
     if not offline or not online:
         raise ValueError("Both demonstration and online replay must contain transitions")
-    if (offline.gamma, offline.n_step, offline.setup) != (online.gamma, online.n_step, online.setup):
-        raise ValueError("Both pools must share gamma, horizon, frozen policy and calibration")
+    if (offline.gamma, offline.n_step, offline.setup, offline.width) != (
+        online.gamma,
+        online.n_step,
+        online.setup,
+        online.width,
+    ):
+        raise ValueError("Both pools must share gamma, horizon, frozen policy, calibration and width")
     demos = offline.sample(batch_size // 2, rng)
     trials = online.sample(batch_size // 2, rng)
     return {key: np.concatenate((demos[key], trials[key])) for key in demos}

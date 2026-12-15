@@ -1,6 +1,7 @@
 """CPU-only tests for RB-Y1 port-frame residuals, replay and TD3 updates."""
 
 import io
+import json
 import unittest
 from dataclasses import fields, replace
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 import torch
+import yaml
 
 from rby1_resfit.rl.learner import Learner, LearnerConfig, Statistics, compose_action
 from rby1_resfit.rl.replay import Episode, Replay, mixed_batch
@@ -389,3 +391,126 @@ class LearnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             agent.update(self.batch)
         self.assertEqual(agent.updates, 0)
+
+
+class RotationResidualTests(unittest.TestCase):
+    """From review-fixes a6cdec3 test_executor.RotationResidualTests (rotation flag, default off)."""
+
+    def setUp(self):
+        from rby1_resfit.executor.kinematics import ModelM
+        from rby1_resfit.executor.run import Mock, mock_setup
+
+        torch.set_num_threads(1)
+        self.model = ModelM()
+        self.port, _, _ = mock_setup(self.model)
+        self.obs = Mock(self.model).observe()
+
+    def moved(self, axes, dx):
+        error, inverse, R = self.model.features(self.obs.q, self.obs.state, self.port, axes)
+        command = compose_action(self.obs.state, inverse, R, np.asarray(dx, np.float32), 0.05)
+        after = self.port.error(self.model.fk(self.model.target(self.obs.q, command)))
+        np.testing.assert_array_equal(command[:7], self.obs.state[:7])
+        np.testing.assert_array_equal(command[14:], self.obs.state[14:])
+        return inverse, after - error
+
+    def test_off_by_default(self):
+        self.assertEqual((LearnerConfig().rotation_axes, LearnerConfig().width), ((), 3))
+        inverse, delta = self.moved((), [0.001, 0.0, 0.0])
+        self.assertEqual(inverse.shape, (7, 3))
+        self.assertAlmostEqual(delta[0], 0.001, delta=5e-5)
+
+    def test_rotation_columns_turn_about_port_axes(self):
+        inverse, delta = self.moved((0, 1), [0, 0, 0, 0.01, 0])
+        self.assertEqual(inverse.shape, (7, 5))
+        self.assertAlmostEqual(delta[3], 0.01, delta=5e-4)
+        self.assertLess(abs(delta[4]), 5e-4)
+        self.assertLess(np.abs(delta[:3]).max(), 2e-4)
+        _, delta = self.moved((0, 1), [0.001, 0, 0, 0, 0])
+        self.assertAlmostEqual(delta[0], 0.001, delta=5e-5)
+        self.assertLess(np.abs(delta[3:5]).max(), 1e-3)
+
+    def test_config_and_widths(self):
+        for axes, scale in (((0, 1, 2), (0.01,) * 3), ((0, 0), (0.01, 0.01)), ((0,), ()), ((3,), (0.01,)),
+                            ((0,), (-0.01,))):
+            with self.assertRaises(ValueError):
+                LearnerConfig(rotation_axes=axes, rotation_scale=scale)
+        cfg = LearnerConfig(hidden_dim=32, embed_dim=16, ensemble_size=2, rotation_axes=(0, 1),
+                            rotation_scale=(0.01, 0.02))
+        self.assertEqual((cfg.width, cfg.scale[3:], cfg.output_names), (5, (0.01, 0.02), list("xyz") + ["rx", "ry"]))
+        ep = make_episode()
+        wide = replace(ep, jpinv=np.eye(7, 5)[None].repeat(len(ep) + 1, 0) * 0.5, dx_res=np.zeros((len(ep), 5)),
+                       source="online")
+        self.assertEqual(wide.width, 5)
+        agent = Learner(cfg)
+        _, dx = agent.act(*inputs(wide), mode="explore", rng=np.random.default_rng(1))
+        self.assertEqual(dx.shape, (5,))
+        self.assertTrue(np.all(np.abs(dx) <= np.array(cfg.scale) + 1e-8))
+        memory = Replay(20)
+        memory.add(wide)
+        self.assertIn("critic_loss", agent.update(memory.sample(4, np.random.default_rng(2))))
+        with self.assertRaises(ValueError):
+            memory.add(replace(ep, episode_id="narrow", source="online", dx_res=np.zeros((len(ep), 3))))
+        with self.assertRaises(ValueError):
+            Learner(LearnerConfig(hidden_dim=32, embed_dim=16, ensemble_size=2)).act(*inputs(wide))
+
+
+class SnapshotAndResumeTests(unittest.TestCase):
+    """feature/resfit-live-evaluation 6632c14 additions: inference-only actor, F0/F1, alignment rule binding."""
+
+    def setUp(self):
+        torch.set_num_threads(1)
+        self.cfg = LearnerConfig(hidden_dim=32, embed_dim=16, ensemble_size=2)
+
+    def test_actor_snapshot_has_no_critic_and_acts_like_the_learner(self):
+        learner = Learner(self.cfg, stats=Statistics.fit([replace(make_episode(), source="demo")]))
+        snapshot = Learner.from_actor_state(learner.actor_state_dict())
+        self.assertFalse(hasattr(snapshot, "critics") or hasattr(snapshot, "critic_opt"))
+        ep = make_episode()
+        np.testing.assert_array_equal(snapshot.act(*inputs(ep))[0], learner.act(*inputs(ep))[0])
+        with self.assertRaises(RuntimeError):
+            snapshot.update({"state": np.zeros((2, 16))})
+
+    def test_pre_alignment_codes_only_for_full_task_sources(self):
+        for source in ("evaluation", "mock"):
+            for code in ("F0", "F1"):
+                self.assertEqual(replace(make_episode(failure="F2"), source=source, failure_code=code).failure_code, code)
+        for source in ("online", "demo"):
+            with self.assertRaises(ValueError):
+                replace(make_episode(failure="F2"), source=source, failure_code="F0")
+
+    def test_resume_refuses_other_alignment_rule_and_task(self):
+        from rby1_resfit.rl.train import PREFIX, ingest, prepare
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demos, online = root / "demos", root / "online"
+            demos.mkdir()
+            online.mkdir()
+            items = []
+            for i in range(2):
+                ep = replace(make_episode(start=i), source="mock", episode_id=f"demo_{i:06d}",
+                             chunk_idx=np.arange(5) // PREFIX)
+                ep.save(demos / f"demo_{i:06d}.npz")
+                items.append({"id": ep.episode_id, "transitions": len(ep)})
+            rule = {"close": 0.3, "opened": 0.7}
+            manifest = {"prefix": PREFIX, "episodes": items, "task": "insert", "checkpoint_id": "pi-05",
+                        "calibration_id": "bench-a", "alignment_rule": rule, "rotation_axes": []}
+            (demos / "manifest.json").write_text(json.dumps(manifest))
+            config = root / "rl.yaml"
+            config.write_text(yaml.safe_dump({
+                "learner": {"hidden_dim": 32, "embed_dim": 16, "ensemble_size": 2},
+                "training": {"batch_size": 4, "capacity": 100, "learning_starts": 10, "critic_warmup": 2}}))
+            trainer, demo_hash, _ = prepare(demos, online, config=config, synthetic=True)
+            self.assertEqual((trainer.alignment_rule, trainer.task), (rule, "insert"))
+            trainer.save(root / "ckpt.pt", demo_hash)
+            prepare(demos, online, config=config, synthetic=True, resume=root / "ckpt.pt")
+            for key, value in (("alignment_rule", {"close": 0.4, "opened": 0.7}), ("task", "other")):
+                data = torch.load(root / "ckpt.pt", weights_only=True)
+                data[key] = value
+                torch.save(data, root / f"{key}.pt")
+                with self.assertRaises(ValueError, msg=key):
+                    prepare(demos, online, config=config, synthetic=True, resume=root / f"{key}.pt")
+            trial = replace(make_episode(start=9), source="mock", episode_id="000002", chunk_idx=np.arange(5) // PREFIX)
+            trial.save(online / "000001.npz")
+            with self.assertRaisesRegex(ValueError, "episode number"):
+                ingest(trainer, online / "000001.npz", 0, [], numbered=True)

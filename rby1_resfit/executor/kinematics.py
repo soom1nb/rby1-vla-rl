@@ -98,11 +98,27 @@ class ModelM:
         J = self.dyn.compute_body_jacobian(self.state, 0, 1)[3:, self.left]
         return pose, J
 
-    def features(self, measured, base, port):
+    def features(self, measured, base, port, rotation_axes=()):
+        """Pose error, DLS inverse and port->EE rotation at the frozen base target.
+
+        Without rotation axes the inverse is 7x3 and maps EE-frame translation.
+        With k port axes (optional wrist correction, off by default) it is
+        7x(3+k): columns 0:3 still take R @ dx, columns 3: take port-axis angles
+        directly. One damped solve covers both, so a rotation does not drag the
+        EE and a translation keeps the selected angles.
+        """
         error = port.error(self.fk(measured))
-        pose, J = self.jacobian(self.target(measured, base))
-        inverse = np.linalg.solve(J @ J.T + DAMPING**2 * np.eye(3), J).T
+        if not rotation_axes:
+            pose, J = self.jacobian(self.target(measured, base))
+            inverse = np.linalg.solve(J @ J.T + DAMPING**2 * np.eye(3), J).T
+            R = pose[:3, :3].T @ port.axes
+            return error, inverse.astype(np.float32), R.astype(np.float32)
+        pose = self.fk(self.target(measured, base))
+        J = self.dyn.compute_body_jacobian(self.state, 0, 1)[:, self.left]
         R = pose[:3, :3].T @ port.axes
+        stacked = np.vstack((R.T @ J[3:], (R.T @ J[:3])[list(rotation_axes)]))
+        solved = np.linalg.solve(stacked @ stacked.T + DAMPING**2 * np.eye(len(stacked)), stacked).T
+        inverse = np.hstack((solved[:, :3] @ R.T, solved[:, 3:]))
         return error, inverse.astype(np.float32), R.astype(np.float32)
 
 
