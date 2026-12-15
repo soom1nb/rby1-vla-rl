@@ -145,16 +145,14 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=5555)
     p.add_argument("--rl-config", type=Path, default=RL_CONFIG, help="rotation_axes must match the learner")
-    p.add_argument("--safety", type=Path, help="safety.yaml: its gate thresholds (default: Rule())")
+    p.add_argument("--safety", type=Path, default=RL_CONFIG.with_name("safety.yaml"), help="gate thresholds")
     args = p.parse_args()
     import yaml
 
-    axes = tuple(yaml.safe_load(args.rl_config.read_text())["learner"].get("rotation_axes", ()))
-    rule = None
-    if args.safety:
-        from ..safety.config import load_safety
+    from ..safety.config import load_safety
 
-        rule = load_safety(args.safety).rule
+    axes = tuple(yaml.safe_load(args.rl_config.read_text())["learner"].get("rotation_axes", ()))
+    rule = load_safety(args.safety).rule
     port = Port.load(args.calibration)
     infer = Pi05(args.host, args.port, checkpoint_id=args.checkpoint_id)
     infer.ping()

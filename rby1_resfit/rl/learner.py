@@ -290,7 +290,9 @@ class Learner:
         }
 
     def _normalize_action(self, command: Tensor) -> Tensor:
-        return ((command - self._norm["action_center"]) / self._norm["action_half_range"]).clamp(-1, 1)
+        # Not clamped to the demo range: outside it the critic would alias commands and the actor
+        # gradient would vanish. Joint commands stay bounded by clip_q and the joint limits (ADR-046).
+        return (command - self._norm["action_center"]) / self._norm["action_half_range"]
 
     def _tensor(self, data, shape: tuple, name: str) -> Tensor:
         values = finite_array(data, shape, name)

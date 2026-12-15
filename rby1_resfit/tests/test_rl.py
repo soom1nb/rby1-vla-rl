@@ -255,7 +255,7 @@ class LearnerTests(unittest.TestCase):
         agent.update(b)
 
         def norm(array):
-            return np.clip((array - stats.action_center) / stats.action_half_range, -1, 1)
+            return (array - stats.action_center) / stats.action_half_range
 
         np.testing.assert_allclose(seen["features"][:, -16:], norm(b["base"]), atol=1e-6)
         # Position spread (2.8 mm) is kept; the tiny rotation spread hits its floor.

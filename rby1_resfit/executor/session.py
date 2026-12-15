@@ -136,7 +136,8 @@ class FullTaskPreview:
             self.policy.reset()
         base = self.policy.action(obs.state, obs.images)
         if not active or self.actor is None:
-            return base, base.copy(), np.zeros(3, np.float32)
+            width = 3 if self.actor is None else len(self.actor.config.scale)
+            return base, base.copy(), np.zeros(width, np.float32)
         features = self.model.features(obs.q, base, self.port, self.actor.config.rotation_axes)
         command, dx = self.actor.act(obs.state, base, wrist(obs.images), *features, mode="eval")
         return base, command, dx
