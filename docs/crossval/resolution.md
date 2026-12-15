@@ -155,3 +155,26 @@ Recheck 뒤의 R-01 수정은 다시 recheck하지 않았다.
 | K12 변환기 H-01 MB-07 | 공식 변환기는 그대로. `data/unify_task`가 사본에서 지시문만 하나로 바꾼다(`docs/05` §6) | `data/unify_task.py` | `test_offline_tools.UnifyTask` |
 | R-04 | `ls-files -z` | `executor/robot_run.py`, `tools/deploy_stamp.py` | 없음 |
 | R-06 | terminate 뒤에도 살아 있으면 kill | `safety/watchdog.py` | `test_watchdog_order` |
+
+## 7. Recheck 2 결과(`reviews/gemini_recheck_pass4_20261215.md`)
+
+입력은 §5–§6 발췌와 `ce96f8d..HEAD` diff이고, xreview exit 0(무결성 경고 없음)이었다. 테스트는 돌리지 않았으므로 Gemini는 새 테스트를 정적으로만 판정했다(통과 예상 19, [미확인] 5, 실패 예상 0).
+
+- Gemini 결론: 지금 커밋으로는 dry → base_only → zero 진입 **불가**. 이유는 S-01~S-05와 테스트 미실행이다.
+- §6 판정: 해소 12(R-01 R-04 R-06 E-08 M3-01 M3-03 F2-06 K30 K6 K7 K15 K29), 부분 해소 10(R-02 M2-02 F2-13 G-03 G-04 K27/K46 ADR-043 noise_clip unify_task A-01 되돌림)
+
+| ID | Gemini | Claude 판정 | 근거·처리 |
+|---|---|---|---|
+| S-01 | P0 [의심] | 결함 아님 | 필수 섹션 검사는 `SECTIONS`(`safety/config.py:34`)만 돈다. `full_task`는 없어도 되고 null이면 `None`이다 |
+| S-02 | P0 [의심] | 결함 아님 | `Rby1Env.disarm`은 `close()` 전에 `self.watchdog = None`으로 둔다(`rby1_env.py:156-159`) |
+| S-03 | P1 [의심] | 결함 아님 | `check_reset`이 `np.minimum(limits.step, step)`으로 자른다(`safety/checks.py:91`) |
+| S-04 | P1 | 맞음, 수정 | dry에서 `s`를 받으면 `operator.begin()`을 재무장 전에 부른다. 재무장 실패는 system 사건과 `watchdog_stop=False`로 남기고 dry를 끝낸다. `s`가 검사 사이에 들어와 그 프레임 관측을 놓치는 경우는 dry 실패(재실행)로 남긴다 |
+| S-05 | P1 [의심] | 결함 아님 | 감시 프로세스는 `status`를 -1/2/-2로 바꾼 뒤 `finally`에서 `cancel_control`을 부른다(`watchdog.py:31-53`). 송신이 cancel로 실패할 때는 status가 이미 바뀌어 있다 |
+| S-06 | P1 | (1) 결함 아님, 그래도 실복사로 바꿈. (2) 맞음, 수정 | (1) `edit_stage_meta`는 임시 파일 + `os.replace`로 쓴다(`stage_recorder.py:54-57`). 별도 기록은 이제 실복사한다. (2) QA가 `original_task`를 `recorded_task`로 쓴다 |
+| S-07 | P2 | 일부 수정 | 리셋 문구가 `_halt` 실패를 반영한다. 정지·watchdog 오류를 둘 다 남긴다. 무효로 바꿀 때 F8 필드를 지운다. 이중 `_halt`는 실패를 삼키지 않으므로 둔다 |
+| S-08 | P2 [의심] | 결함 아님 | 테스트는 `HoldRby1.configure`와 `hold_rby1.CUTOFF`를 쓴다(`test_robot_env.py:161-172`). ab의 actor는 `--checkpoint`로 접속 전에 검사한다 |
+| S-09 | P2 | NaN은 수정, 실기 갱신은 확인됨 | 비유한 시각을 거부한다. 플러그인이 `cam.async_read()`를 쓴다(`rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/rby1.py:585`) |
+| S-10 | P2 [의심] | 단위 환산은 맞음, σ는 [결정 필요] | 공식 σ 0.05를 같은 방식으로 환산하면 0.5다. 우리 `target_noise`·탐색 noise는 0.25다. 사용자 결정 범위(noise_clip) 밖이라 바꾸지 않았다 |
+| S-11 | P3 | 수정 | `unify_task`가 없는 열을 거부한다. `pilot_report` 8번은 전체 작업(`demo_type full`) 시연만 쓴다 |
+
+S-04, S-06, S-07, S-09, S-11 수정(이 절의 커밋)도 테스트하지 않았다. 다시 recheck하지 않았다.

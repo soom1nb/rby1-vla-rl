@@ -132,3 +132,21 @@
 - [ ] 미수정 P1을 테스트와 함께 고친다: R-02, E-08, M3-01, M3-03, M2-02, F2-13
 - [ ] [결정 필요]: dry 호밍, 변환기 지시문 혼합, noise_clip, 전체 작업 박스·max_steps, stages 최소값, 1e-6·텔레옵 스텝
 - [ ] push와 PR(승인 후)
+
+## 2026-12-15 (화) — 남은 P1 수정과 Step 4 결정 반영
+
+### 한 일
+- `integration/final`을 origin에 백업 push했다(PR 없음).
+- X의 녹화 경로가 실로봇에서 동작한다는 사용자 확인에 따라 A-01 변경을 되돌렸다(`4181a72`).
+- 남은 P1과 recheck 지적을 고쳤다(`ad09a86`): R-02, E-08, M3-01, M3-03, M2-02, F2-13, F2-06, G-03, G-04, R-04, R-06. 회귀 테스트 4개 파일을 `rby1_resfit/tests/crossval_gemini/`에 썼다. **사용자 지시로 테스트와 verify는 돌리지 않았다.**
+- Step 4 결정을 반영했다(ADR-047): 빈 그리퍼 확인과 dry watchdog, stages 최소값, `full_task`(pilot_report 8번이 계산), `reset.teleop_step_rad`, `noise_clip` 3.0, `data/unify_task`.
+- resolution.md 집계를 바로잡았다(해소 18, 부분 해소 8).
+- Gemini recheck 2(변경 항목만, exit 0): 결론은 진입 불가. 새 지적 S-01~S-11 중 S-04, S-06, S-07, S-09, S-11을 고쳤고 나머지는 코드 근거로 결함 아님 또는 [결정 필요](S-10)로 판정했다(resolution.md §7).
+
+### 결정
+- ADR-047.
+
+### 다음 할 일
+- [ ] 전체 `./verify.sh`를 돌려 새 테스트를 포함해 확인한다(미실행)
+- [ ] safety.yaml의 null 값(`reset.teleop_step_rad`, `full_task`, 기존 한계값)을 파일럿 데이터로 채우고 승인한다
+- [ ] push와 PR(승인 후)
