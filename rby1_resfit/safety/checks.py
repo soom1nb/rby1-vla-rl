@@ -56,14 +56,7 @@ class Limits:
             raise ValueError("Invalid safety limits")
 
 
-def check(model, port, obs, previous, proposed, limits, *, age, pause):
-    """Validate both arms. Port-frame envelope for left, robot base for right.
-
-    Reject on violation instead of changing the other arm or grippers. The caller
-    owns the actual stop and must acquire fresh telemetry after blocking inference.
-    """
-    if not 0 <= age < limits.max_age or not 0 <= pause < limits.max_pause:
-        raise SystemFault("stale observation or policy timeout")
+def _joints(model, obs, previous, proposed, limits, step):
     q = finite(obs.q, (26,))
     a, prev = finite(proposed, (16,)), finite(previous, (16,))
     if np.any((a[14:] < 0) | (a[14:] > 1)):
@@ -73,7 +66,7 @@ def check(model, port, obs, previous, proposed, limits, *, age, pause):
     hi = model.dyn.get_limit_q_upper(model.state)[arms] - limits.margin
     if np.any((a[:14] < lo) | (a[:14] > hi) | (q[arms] < lo) | (q[arms] > hi)):
         raise Rejected("joint limit")
-    if np.any(np.abs(a[:14] - prev[:14]) > limits.step):
+    if np.any(np.abs(a[:14] - prev[:14]) > step):
         raise Rejected("step")
     if np.any(np.abs(q[arms] - prev[:14]) > limits.tracking):
         raise Rejected("tracking")
@@ -82,6 +75,28 @@ def check(model, port, obs, previous, proposed, limits, *, age, pause):
         np.abs(finite(obs.current, (26,))[arms]) > limits.current
     ):
         raise Rejected("torque/current")
+    return q, a, prev
+
+
+def check_reset(model, obs, previous, proposed, limits, *, age, step):
+    """Reset and teleop commands (ADR-038): check() without the port workspace and near-port speed.
+
+    `step` caps the per-command joint change below limits.step (max_joint_speed / 30 for scripted moves).
+    """
+    if not 0 <= age < limits.max_age:
+        raise SystemFault("stale observation")
+    _joints(model, obs, previous, proposed, limits, np.minimum(limits.step, step))
+
+
+def check(model, port, obs, previous, proposed, limits, *, age, pause):
+    """Validate both arms. Port-frame envelope for left, robot base for right.
+
+    Reject on violation instead of changing the other arm or grippers. The caller
+    owns the actual stop and must acquire fresh telemetry after blocking inference.
+    """
+    if not 0 <= age < limits.max_age or not 0 <= pause < limits.max_pause:
+        raise SystemFault("stale observation or policy timeout")
+    q, a, prev = _joints(model, obs, previous, proposed, limits, limits.step)
     target = model.target(q, a)
     for position in (q, target):
         xyz = port.error(model.fk(position))[:3]
