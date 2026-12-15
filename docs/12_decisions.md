@@ -295,7 +295,7 @@
   - A/B는 `robot_run ab`가 `ab_assign` 계획 폴더의 `scores.csv`를 순서대로 채운다. 실험 설정에 묶이고(`evaluation_setup.json`), 재개할 때 앞선 결과를 `cycle_log.jsonl`과 대조한다. 판정자가 보는 메모에는 오류 문구를 쓰지 않는다(정책 정체 노출 방지).
   - learner 점수(`eval_scores.json`)는 실행기 `cycle_log.jsonl`의 eval 기록에서 만든다. mock과 전체 작업 기록은 점수에서 뺀다.
   - 검증: `python -m rby1_resfit.e2e <1..10|all>`가 완료 기준 1~10을 mock으로 돌리고, `./verify.sh`가 단위 테스트 다음에 전부 실행해 `docs/merge/verify_result.md`를 쓴다.
-  - Claude가 정한 값(사용자가 원하면 뺀다): mock 운영자 대역(`MockDriver`)은 20회 시도 뒤 `q`, 리셋 검사의 스텝 비교 여유 1e-6 rad(float32 반올림), 텔레옵 명령의 스텝 한계는 리셋 속도가 아니라 `limits.step`. 앞의 하나는 mock 전용이고, 뒤의 둘은 실기 리셋(`executor/rby1_env.py:200`)과 텔레옵(`:273`) 검사에 쓰인다.
+  - Claude가 정한 값(사용자가 원하면 뺀다): mock 운영자 대역(`MockDriver`)은 20회 시도 뒤 `q`, 리셋 검사의 스텝 비교 여유 1e-6 rad(float32 반올림). 텔레옵 스텝 한계는 ADR-047에서 `reset.teleop_step_rad`로 바뀌었다.
 
 ### ADR-044 지시문이 섞인 데이터와 실로봇 A/B 시작 자세
 - 2026-12-15 / 확정 / 사용자
@@ -324,6 +324,19 @@
   - safety.yaml 승인자의 자리표시자(mock, tbd, todo, placeholder, none, null, approver, `<…>`, `결정 필요`)를 거부하고, 승인일은 ISO 날짜만 받는다.
   - 녹화 리셋 구간에서 누른 `q`는 이미 내린 판정을 유지한다.
   - learner 교환의 ssh는 BatchMode, 접속 10 s 제한으로 돈다.
+
+### ADR-047 Step 4 결정과 실기 진입 전 보강(2026-12-15)
+- 2026-12-15 / 확정 / 사용자(값이 null인 항목은 미승인)
+- **dry**: SDK `GetState`는 클라이언트 쪽 전원 검사 없이 gRPC로 읽는다(`rby1-sdk/src/robot.cpp:1456-1473`) [확인됨]. 서보 전원 없이 읽은 관절값이 유효한지는 [미확인]이고, 예제도 전원을 켠 뒤 읽는다(`rby1-sdk/examples/python/03_robot_state.py:28-32`). 플러그인 `connect`는 항상 전원·서보·제어 관리자·명령 스트림을 켜고 그리퍼 호밍을 한다(`rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/rby1.py:318-385`). 그래서 지금 방식을 유지하고 다음을 더한다.
+  - `robot_run`은 접속 전에 "양손 그리퍼가 비어 있는가?"를 묻고 `y`가 아니면 시작하지 않는다(호밍이 쥔 물체를 놓거나 조인다).
+  - dry에도 watchdog을 켠다. `s`를 누르면 watchdog 정지를 확인해 `watchdog_stop`에 남기고, `s` 없이 watchdog이 멈추면 dry는 실패다.
+- **stages 최소값**: dry 30 s, base_only 10회, zero 10회. `safety.yaml`이 이보다 작으면 실로봇 시작을 거부한다(`safety/config.py` `STAGE_FLOORS`).
+- **전체 작업 박스와 max_steps**: `safety.yaml` `full_task`(null). 값은 `pilot_report --port`의 8번(시연 전체 EE 범위 + 여유 1 cm/2 cm, max_steps = ceil(1.2 × p95 길이))으로 계산한다. null이면 실로봇 `full`을 거부한다.
+- **1e-6과 텔레옵 스텝**: 1e-6은 리셋 보간 명령끼리의 증분 비교라 float 여유로 둔다. 텔레옵 스텝은 첫 비교가 측정 관절값이라 측정 잡음이 들어가므로 `reset.teleop_step_rad`(null, [결정 필요], 상한 `limits.step`)를 쓴다.
+- **noise_clip**: 공식 `stddev_clip 0.3`(`rlpd.py:102`)은 정규화 행동 공간 절대값이고 residual 최대는 `action_scale 0.1`(`residual_td3.py:97`)이다. 우리 단위(action_scale 대비)로 3.0. 공식과 우리 모두 사실상 자르지 않는다(`docs/07` §5).
+- **지시문이 섞인 데이터**: 공식 변환기는 그대로 둔다. 변환기는 `total_tasks == 1`만 받으므로(`convert_v3_to_v2.py:155`) 옛 지시문 에피소드를 QA에서 빼는 경우에도 `rby1_resfit.data.unify_task`로 사본을 만든다(`docs/05` §6).
+- **녹화 경로**: X의 녹화 경로는 실로봇에서 동작을 확인했다(사용자). 통합 때 바꾼 `RecordingRby1`의 configure(A-01)를 X와 같게 되돌렸다. 플러그인이 쓰는 저역통과 값은 프로젝트 값 5 Hz와 같다.
+- Claude 구현 선택(사용자가 원하면 뺀다): 빈 그리퍼 확인 질문, dry watchdog 판정, `full_task` 박스의 여유값(정렬 박스와 같은 1 cm/2 cm), `unify_task`가 순서 기록 없는 옛 에피소드의 별도 JSON을 그대로 두어 제외를 유지하는 방식.
 
 ## 2. 미결 질문
 

@@ -148,6 +148,12 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
 - 변환기도 검수를 다시 수행한다. 원본 v3와 별도 기록은 그대로 보존한다. 새 v2.1 폴더에 연속된 에피소드·프레임 번호, 개별 영상과 선택된 시연의 통계를 쓴다. 영상은 PyAV로 정확한 프레임을 잘라 H.264 CRF 0으로 저장하므로 여유 공간을 확인한다.
 - **지시문 통일(ADR-042)**: 별도 JSON의 `task`가 `task_prompt`이거나 `legacy_task_prompts` 중 하나면 받는다. 그 밖의 지시문은 제외 사유 `task prompt is neither ...`로 제외한다. 옛 지시문 에피소드는 `edit_stage_meta --task-order final|legacy`로 실제 동작 순서를 기록해야 하고, `final`만 받는다(ADR-044). 검수 출력과 `resfit_selection.json`의 `episodes`에 에피소드마다 상태, 녹화 지시문, `task_order`, 지시문 처리, 제외 사유가 남는다. 받은 시연은 검수 결과에서 `task`를 최종 지시문으로 바꾸고 원래 값을 `recorded_task`에 둔다. 그래서 변환기의 `meta/tasks.jsonl`·`episodes.jsonl`과 RL 사전 계산은 최종 지시문을 쓰고, `meta/resfit_selection.json`의 `recorded_tasks`(원래 지시문별 개수)에 원래 지시문이 남는다. 원본 v3와 별도 JSON은 바꾸지 않는다.
 - 한 v3 데이터셋에 지시문이 둘 이상 섞이면(`total_tasks` > 1) 변환기가 거부한다(`third_party/lerobot_conversion/convert_v3_to_v2.py:155`). 녹화 래퍼는 이어 녹화할 때 지시문이 다르면 시작하지 않고(`record_with_stages.py`의 resume 검사), 로컬 설정의 지시문이 최종 지시문과 다르면 시작하지 않는다.
+- **지시문이 섞인 v3(ADR-047)**: 변환기는 데이터셋 전체의 `total_tasks`를 보므로 옛 지시문 에피소드를 QA에서 제외해도 거부한다. 옛 에피소드가 적든 많든 먼저 사본을 만든다. 원본과 별도 기록은 바꾸지 않고, 바뀌지 않는 파일은 하드 링크다.
+  ```bash
+  python -m rby1_resfit.data.unify_task --source "$raw" --output "$HOME/rb_data/rby1_connector_insertion_onetask"
+  raw="$HOME/rb_data/rby1_connector_insertion_onetask"   # 이후 qa_episodes와 변환기는 사본으로
+  ```
+  사본에서 바뀌는 것은 `meta/tasks.parquet`(최종 지시문 하나), `info.json`의 `total_tasks`, 에피소드의 `tasks`, 프레임의 `task_index`(0), 그리고 `task_order final`인 옛 지시문 에피소드의 별도 JSON `task`(원래 값은 `original_task`)뿐이다. 순서 기록이 없거나 `legacy`인 에피소드는 별도 JSON의 지시문을 그대로 두므로 QA가 `v3/sidecar mismatch`로 계속 제외한다. 옛 에피소드가 적어 버릴 때는 `--task-order`를 기록하지 않거나 `legacy`로 두면 된다.
 - 출력의 `meta/resfit_selection.json`은 원본 ID와 새 ID, 프레임 수, 제외 사유와 Parquet SHA-256을 담는다. OpenPI는 정규화와 학습 때 이 목록과 파일을 대조한다. RL 사전 계산은 **원본 v3와 해당 별도 기록**을 읽어 같은 검수 기준을 적용한다. 온라인 RL의 실패 전이는 별도로 유지한다.
 - 기존 출력·백업·원본을 이동하거나 지우지 않는다. 재변환할 때는 새로운 상위 경로를 `HF_LEROBOT_HOME`으로 지정하고 기존 결과를 보존한다. 학습 통계와 실험 경로는 `docs/06` §2를 따른다.
 

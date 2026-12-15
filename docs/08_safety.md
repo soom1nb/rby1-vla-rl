@@ -172,3 +172,7 @@ position 모드는 접촉해도 순응하지 않는다. 목표 위치가 막힌 
 | 2026-12-15 | `safety.yaml` `hold.hold_time_s` | null(승인 후 입력, (0, 2] 허용) → **1.0 고정**(로더가 1.0만 허용) | 사양 확정값. 정지는 `cancel_control`이라 정지용 hold 값(`stop_minimum_time_s`, `stop_hold_time_s`)은 없앴다(ADR-036, ADR-041) | 사용자(통합 Q7) |
 | 2026-12-15 | `safety.yaml` `stages` | CLI 인자(`--seconds`, `--attempts`, 하한 없음) → `safety.yaml`: dry 30 s, base_only 유효 10회, zero 유효 10회. CLI로 바꿀 수 없다 | 단계 강제 우회 방지(ADR-039, ADR-041) | 사용자(통합 Q8) |
 | 2026-12-15 | `safety.yaml` `reset` | 후퇴 속도(m/s)·`move_to_ready_pose` minimum_time → `retreat_m`, `max_joint_speed_rad_s`, `ready_q`(7+7). 값은 모두 null([결정 필요]) | 리셋은 저속 관절공간 이동만, 스텝마다 리셋 검사(ADR-038) | 사용자(통합 Q4). 값은 미승인 |
+| 2026-12-15 | `rl.yaml` `noise_clip` | 1.5 → 3.0(action_scale 대비 비율) | 공식 `stddev_clip 0.3`을 우리 단위로 환산(0.3 / 공식 action_scale 0.1). learner 내부 target smoothing에만 쓰고 로봇 명령에는 영향이 없다(`docs/07` §5, ADR-047) | 사용자(Step 4 결정) |
+| 2026-12-15 | `safety.yaml` `stages` 하한 | 하한 없음 → dry 30 s, base_only 10회, zero 10회 미만이면 시작 거부(`STAGE_FLOORS`) | 현재 값을 최소로 고정(ADR-047) | 사용자(Step 4 결정) |
+| 2026-12-15 | `safety.yaml` `reset.teleop_step_rad` 신설 | 리더암 스텝 검사에 `limits.step` 사용 → 별도 값(7+7). null([결정 필요]), `limits.step`이 상한 | 첫 비교가 측정 관절값이라 측정 잡음을 넣은 값이 필요하다(ADR-047) | 사용자(Step 4 결정). 값은 미승인 |
+| 2026-12-15 | `safety.yaml` `full_task` 신설 | 전체 작업 박스·max_steps가 정렬 구간 값과 같음 → 별도 값. null이면 full 단계 시작 거부 | 값은 `pilot_report --port`의 8번 항목이 시연에서 계산한다(ADR-047) | 사용자(Step 4 결정). 값은 미승인 |
