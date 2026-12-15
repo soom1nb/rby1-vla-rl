@@ -132,6 +132,8 @@
     --dataset.repo_id=<user>/<name> --dataset.single_task="<task>" --dataset.num_episodes=50 --dataset.fps=30
   ```
   로컬에만 저장하려면 `--dataset.root=./datasets --dataset.push_to_hub=false`를 붙인다.
+- 세션 이름의 날짜·시간은 rby1-lerobot이 아니라 LeRobot이 붙인다. `DatasetRecordConfig.stamp_repo_id()`가 `repo_id`에 `_%Y%m%d_%H%M%S`를 붙이고 `--dataset.no_stamp=true`면 붙이지 않는다. 새 데이터셋을 만들 때만 호출하고 이어 녹화에서는 호출하지 않는다. `--dataset.root`를 주면 폴더 이름은 그대로다(`root`로 생성). [확인됨] LeRobot 0.6.2 `third_party/lerobot/src/lerobot/configs/dataset.py:75-89`, `scripts/lerobot_record.py:437-466`. UPC 설치본에 같은 함수가 있는지는 [미확인](래퍼는 없으면 같은 형식으로 만든다, ADR-049).
+- 데이터셋 병합: `lerobot-edit-dataset --operation.type merge --operation.repo_ids [...] --operation.roots [...]`가 `dataset_tools.merge_datasets` → `aggregate.aggregate_datasets`를 부른다. 에피소드 번호는 입력 순서대로 이어지고 에피소드별 통계 열은 보존된다. [확인됨] `third_party/lerobot/src/lerobot/scripts/lerobot_edit_dataset.py:79-100,487-529`, `datasets/dataset_tools.py:271-314`, `datasets/aggregate.py:307-345`. 모의 세션 2개로 확인(e2e 1번).
 - lerobot 버전 요구는 `>=0.4`(플러그인)와 `>=0.5.2`(async)이다. 이 버전대가 기록하는 데이터셋은 v3이므로 openpi에 쓰려면 v3→v2 변환이 필요하다. [추정]
 - **단계 경계(정렬 시작 프레임)를 기록하는 기능은 없다.** task는 `--dataset.single_task` 하나뿐이다. [미확인]
 - `LR/README.md:9`: "only robots version 1.2 or lower are supported". [확인됨] 우리 로봇은 v1.2이므로 해당된다.

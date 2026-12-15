@@ -1,0 +1,73 @@
+# 원본: rby1-openpi/src/openpi/training/connector_dataset.py 줄 1-72 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+   1| """Local RB-Y1 connector datasets. Verify selection before LeRobot can fall back to the Hub."""
+   2| 
+   3| import hashlib
+   4| import json
+   5| import logging
+   6| import os
+   7| from pathlib import Path
+   8| 
+   9| REPOS = {"local/rby1_connector_insertion_v21", "local/rby1_connector_pilot_v21"}
+  10| 
+  11| 
+  12| def dataset_root(repo_id: str) -> Path:
+  13|     if repo_id not in REPOS or not os.environ.get("HF_LEROBOT_HOME"):
+  14|         raise ValueError("Set HF_LEROBOT_HOME to the approved v2.1 dataset parent containing local/")
+  15|     return Path(os.environ["HF_LEROBOT_HOME"]).expanduser() / repo_id
+  16| 
+  17| 
+  18| def selection_id(repo_id: str) -> str:
+  19|     path = dataset_root(repo_id) / "meta/resfit_selection.json"
+  20|     return hashlib.sha256(path.read_bytes()).hexdigest()
+  21| 
+  22| 
+  23| def verify_dataset(repo_id: str) -> int:
+  24|     """Check train split, file list, provenance, episode numbering and frame counts."""
+  25|     root = dataset_root(repo_id)
+  26|     meta = root / "meta"
+  27|     info = json.loads((meta / "info.json").read_text())
+  28|     manifest = json.loads((meta / "resfit_selection.json").read_text())
+  29|     episodes = [json.loads(line) for line in (meta / "episodes.jsonl").read_text().splitlines()]
+  30|     tasks = [json.loads(line) for line in (meta / "tasks.jsonl").read_text().splitlines()]
+  31|     stats = [json.loads(line) for line in (meta / "episodes_stats.jsonl").read_text().splitlines()]
+  32|     mapping = manifest["mapping"]
+  33|     n = len(mapping)
+  34|     frames = sum(m["length"] for m in mapping)
+  35|     ids = [m["source_episode"] for m in mapping]
+  36|     if (
+  37|         not n
+  38|         or ids != sorted(set(ids))
+  39|         or ids != manifest["accepted_ids"]
+  40|         or ids[0] < 0
+  41|         or ids[-1] >= manifest["source_episodes"]
+  42|         or len(tasks) != 1
+  43|         or tasks[0]["task_index"] != 0
+  44|         or [entry["episode_index"] for entry in stats] != list(range(n))
+  45|         or manifest["source_repo_id"] + "_v21" != repo_id
+  46|         or info["codebase_version"] != "v2.1"
+  47|         or info["splits"] != {"train": f"0:{n}"}
+  48|         or not len(episodes) == info["total_episodes"] == n == manifest["accepted_episodes"]
+  49|         or not info["total_frames"] == frames == manifest["accepted_frames"]
+  50|         or len(list((root / "data").rglob("*.parquet"))) != n
+  51|     ):
+  52|         raise ValueError(f"Invalid RB-Y1 selection: {root}")
+  53|     for i, (m, ep) in enumerate(zip(mapping, episodes, strict=True)):
+  54|         names = {"episode_index": i, "episode_chunk": i // info["chunks_size"]}
+  55|         path = root / info["data_path"].format(**names)
+  56|         if (
+  57|             m["mock"] is not False
+  58|             or m["outcome"] != "success"
+  59|             or m["insert_hand"] != "left"
+  60|             or not ep["episode_index"] == m["episode_index"] == i
+  61|             or ep["length"] != m["length"]
+  62|             or ep["tasks"] != [tasks[0]["task"]]
+  63|             or stats[i]["stats"]["action"]["count"] != [ep["length"]]
+  64|             or m["parquet_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()
+  65|         ):
+  66|             raise ValueError(f"Invalid RB-Y1 episode {i}")
+  67|         for camera in ("front", "left", "right"):
+  68|             video = root / info["video_path"].format(video_key=f"observation.images.{camera}", **names)
+  69|             if not video.is_file():
+  70|                 raise FileNotFoundError(video)
+  71|     logging.info("RB-Y1 %s: selected %d/%d episodes (%d frames)", repo_id, n, manifest["source_episodes"], frames)
+  72|     return frames

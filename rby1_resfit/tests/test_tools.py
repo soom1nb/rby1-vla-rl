@@ -1,4 +1,4 @@
-"""Robot-free tests for the port pose capture tool and pilot_report threshold candidates."""
+"""Robot-free tests for the port pose capture, pilot_report candidates, start catalogue and attempt video."""
 
 import json
 import re
@@ -6,14 +6,20 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock as Stub
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import av
 import numpy as np
 
 from rby1_resfit.executor.kinematics import ModelM, Port
-from rby1_resfit.executor.run import Mock
+from rby1_resfit.executor.run import Mock, mock_setup
+from rby1_resfit.executor.stage_detector import Rule
+from rby1_resfit.safety.checks import Rejected
 from rby1_resfit.tools import capture_port_pairs as cap
 from rby1_resfit.tools import pilot_report as pr
+from rby1_resfit.tools import sample_starts
+from rby1_resfit.tools.episode_logger import EpisodeVideo
 
 TOOL = Path(cap.__file__)
 
@@ -95,6 +101,17 @@ class CaptureToolTests(unittest.TestCase):
         pc.key("h")
         self.assertNotEqual(pc.key("q"), "abort")
         self.assertEqual(pc.key("q"), "abort")
+
+    def test_repeated_sdk_time_is_read_again(self):
+        times = iter([1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0])
+        robot = Stub()
+        robot.get_state.side_effect = lambda: Stub(timestamp=next(times), position=np.zeros(26))
+        read = cap.fresh_reader(robot, retries=3, sleep=lambda _: None)
+        read()
+        read()  # two repeats of 1.0, then 2.0
+        with self.assertRaisesRegex(ValueError, "갱신"):
+            read()  # 2.0 three more times
+        self.assertEqual(robot.get_state.call_count, 7)
 
     def test_moving_arm_is_refused(self):
         values = iter(np.linspace(0, 0.01, 3))
@@ -231,6 +248,89 @@ class PilotReportTests(unittest.TestCase):
         out = pr.safety_candidates({}, {}, {}, {}, {}, {"suggested_scale_m": [0.001] * 3})
         self.assertEqual(out["residual"]["action_scale_m"], [0.001] * 3)
         self.assertTrue(re.search(r"safety_candidates", Path(pr.__file__).read_text()))
+
+
+class StartCatalogueTests(unittest.TestCase):
+    def test_starts_exclude_training_and_require_manual_match(self):
+        model = ModelM()
+        port, _, _ = mock_setup(model)
+        obs = Mock(model).observe()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            states = np.tile(obs.state, (12, 1))
+            states[3:6, 14:] = (0, 1)
+            meta = {"episode_index": 0, "task": sample_starts.task(), "demo_type": "full",
+                    "align_start_frame": 10, "torque_file": "telemetry.npz"}
+            review = SimpleNamespace(approved=[meta], excluded={}, records=[{}])
+            np.savez(root / meta["torque_file"], position=np.tile(obs.q, (12, 1)))
+            frames = {"observation.state": SimpleNamespace(to_pylist=states.tolist)}
+            with (
+                patch.object(sample_starts, "review_episodes", return_value=review),
+                patch.object(sample_starts, "read_frames", return_value=frames),
+            ):
+                data = sample_starts.build(root, port, Rule(), "train", meta_dir=root)
+                with self.assertRaisesRegex(ValueError, "training pose"):
+                    sample_starts.build(root, port, Rule(), "evaluation", exclude=data, meta_dir=root)
+                with self.assertRaisesRegex(ValueError, "rules differ"):
+                    sample_starts.build(root, port, Rule(near=0.04), "evaluation", exclude=data, meta_dir=root)
+                states[3:6, 14:] = (1, 0)
+                with self.assertRaisesRegex(ValueError, "handover"):
+                    sample_starts.build(root, port, Rule(), "train", meta_dir=root)
+            path = root / "train.json"
+            path.write_text(json.dumps(data))
+            ref = sample_starts.load(path, "train", model, port)["starts"][0]
+            self.assertEqual(ref["frame"], 10)
+            with self.assertRaisesRegex(ValueError, "split"):
+                sample_starts.load(path, "evaluation", model, port)
+            check = sample_starts.StartCheck(ref, [0.001] * 4, model)
+            check(obs)
+            obs.state[-1] = 1
+            with self.assertRaises(Rejected):
+                check(obs)
+
+    def test_ab_plan_from_an_evaluation_catalogue(self):
+        from rby1_resfit.tools import ab_assign
+
+        model = ModelM()
+        port, _, _ = mock_setup(model)
+        obs = Mock(model).observe()
+        ref = sample_starts.entry(model, port, obs.q, obs.state, 3, 10)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            port.save(root / "port.npz")
+            data = {"split": "evaluation", "rule": {}, "task": sample_starts.task(), "calibration_id": port.id,
+                    "starts": [ref], "excluded_seeds": [ref["seed"] + 1]}
+            (root / "eval.json").write_text(json.dumps(data))
+            argv = ["ab_assign", "plan", str(root / "plan"), "--pairs", "1", "--seed", "3",
+                    "--catalogue", str(root / "eval.json"), "--calibration", str(root / "port.npz")]
+            with patch("sys.argv", argv), patch("builtins.print"):
+                ab_assign.main()
+            trials = json.loads((root / "plan/ab_key.json").read_text())["trials"]
+            self.assertEqual({(t["start_id"], t["reset_seed"]) for t in trials}, {(ref["id"], ref["seed"])})
+            with patch("sys.argv", argv[:-2]), self.assertRaises(SystemExit), patch("sys.stderr"):
+                ab_assign.main()
+
+
+class AttemptVideoTests(unittest.TestCase):
+    def test_frames_match_commands_and_files_are_not_overwritten(self):
+        env = Mock(ModelM())
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "attempt"
+            folder.mkdir()
+            video = EpisodeVideo(folder)
+            with video:
+                for steps in range(4):
+                    video(env.observe(), steps)
+            frames = json.loads((folder / "frames.json").read_text())
+            self.assertEqual([f["after_commands"] for f in frames], [0, 1, 2, 3])
+            evidence = video.evidence(root)
+            self.assertEqual(evidence, {"front_video": "attempt/front.mp4", "left_video": "attempt/left.mp4"})
+            for path in evidence.values():
+                with av.open(str(root / path)) as container:
+                    self.assertEqual(sum(1 for _ in container.decode(video=0)), len(frames))
+            with self.assertRaises(FileExistsError), EpisodeVideo(folder):
+                pass
 
 
 if __name__ == "__main__":

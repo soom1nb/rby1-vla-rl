@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import time
 import unittest
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
@@ -68,6 +69,15 @@ class StartupTests(unittest.TestCase):
         ):
             with self.subTest(override=override), self.assertRaises(SystemExit):
                 stages.main(self.valid[:i] + [override] + self.valid[i + 1 :])
+
+    def test_stale_local_prompt_is_refused(self):
+        with TemporaryDirectory() as tmp:
+            old = dict(self.cfg, task_prompt="pick up the connector, hand it over to the other hand, and insert it into the port")
+            path = Path(tmp) / "robot.local.yaml"
+            path.write_text(yaml.safe_dump(old))
+            argv = ["--stage.config=" + str(path)] + self.valid[:-1] + ["--dataset.single_task=" + old["task_prompt"]]
+            with self.assertRaisesRegex(SystemExit, "ADR-035"):
+                stages.main(argv)
 
     def test_yaml_serial_and_explicit_live_opt_in(self):
         stage, args = stages.split_args(self.valid)
@@ -141,6 +151,43 @@ class StartupTests(unittest.TestCase):
                 stages.validate_destination(ds, meta, True, {"mock": False})
             stages.validate_destination(ds, meta, True, {"mock": True})
 
+    def test_same_arguments_twice_record_into_new_stamped_folders(self):
+        try:
+            import lerobot.scripts.lerobot_record as lr
+            import lerobot_robot_rby1  # noqa: F401
+        except ImportError as exc:
+            self.skipTest(str(exc))
+        roots = []
+
+        def lerobot_main():
+            roots.append(Path(stages.arg_value(sys.argv, "--dataset.root")))
+            roots[-1].mkdir(parents=True, exist_ok=True)  # LeRobotDataset.create or resume
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(stages, "install_hooks"),
+            patch.object(lr, "main", lerobot_main),
+            patch.object(stages.importlib.metadata, "version", return_value="test"),
+            patch("sys.stdin", io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
+            argv = self.valid + [f"--dataset.root={tmp}/resfit_mock"]
+            stages.main(argv)
+            time.sleep(1.1)
+            stages.main(argv)
+            self.assertEqual(len(set(roots)), 2)
+            self.assertFalse((Path(tmp) / "resfit_mock").exists())
+            for root in roots:
+                self.assertRegex(root.name, r"^resfit_mock_\d{8}_\d{6}$")
+                self.assertTrue((root.parent / (root.name + "_resfit_meta/episodes")).is_dir())
+            with patch.object(stages, "validate_destination") as check:
+                stages.main(self.valid + [f"--dataset.root={roots[0]}", "--resume=true"])
+            meta = roots[0].with_name(roots[0].name + "_resfit_meta")
+            self.assertEqual(check.call_args.args[:3], (roots[0], meta, True))
+            self.assertEqual(roots[-1], roots[0])
+            with self.assertRaisesRegex(SystemExit, "별도 경로"):
+                stages.main(self.valid + [f"--dataset.root={tmp}/rby1_connector_pilot_20261216_101500", "--resume=true"])
+
     def test_recorded_command_follows_plugin_clip(self):
         try:
             from lerobot_robot_rby1.constants import LEFT_ARM_Q_MAX
@@ -190,9 +237,9 @@ class OutcomeTests(unittest.TestCase):
     def test_success_requires_explicit_confirm_and_valid_transition(self):
         for i, (keys, outcome) in enumerate(
             (
-                ("e", "unreviewed"),
+                ("n", "unreviewed"),
                 ("0", "failure"),
-                ("ff1", "failure"),
+                ("01", "failure"),
                 ("1", "success"),
                 ("1q", "aborted"),
                 ("q1", "aborted"),
@@ -275,10 +322,10 @@ class OutcomeTests(unittest.TestCase):
         r.on_add_frame()
         r.on_key("a")
         r.on_add_frame()
-        r.on_key("e")
+        r.on_key("right")
         r.end_loop()
         r.start_loop(recording=False, duration=20)
-        r.on_key("u")
+        r.on_key("a")
         r.on_key("1")
         ep = r.begin_save(0)
         self.assertFalse(ep.success)
@@ -286,7 +333,7 @@ class OutcomeTests(unittest.TestCase):
 
     def test_manual_review_and_aborted_lock(self):
         args = ["edit", "--meta-dir", str(self.path), "--episode", "0", "--success", "true"]
-        self.episode("e")
+        self.episode("n")
         with patch.object(sys, "argv", args), redirect_stdout(io.StringIO()):
             edit_stage_meta.main()
         approved = json.loads((self.path / "episodes/episode_000000.json").read_text())

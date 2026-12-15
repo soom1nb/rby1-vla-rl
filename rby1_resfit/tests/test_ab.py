@@ -130,7 +130,7 @@ class EvaluationTests(unittest.TestCase):
         sheet = self.folder / "full.csv"
         rows = read_sheet(sheet)
         for i, (row, stages) in enumerate(
-            zip(rows, ("11111", "11110", "11000", "00000", "11111"), strict=True)
+            zip(rows, ("111111", "111110", "110000", "000000", "111111"), strict=True)
         ):
             row.update(dict(zip(STAGES, stages, strict=True)))
             row.update(

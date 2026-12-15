@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -51,6 +52,7 @@ class Trainer:
         self.steps = 0
         self.history = []
         self.task = None
+        self.alignment_rule = None
         demos = list(demos)
         if not demos or sum(map(len, demos)) > schedule.capacity:
             raise ValueError("Need a nonempty demo set that fits the replay capacity")
@@ -75,6 +77,7 @@ class Trainer:
         return "warmup" if self.steps < self.schedule.learning_starts else "explore"
 
     def add(self, ep, *, replay_only=False):
+        """Alg1 L10-12: store one finished attempt, then run critic warmup and UTD updates on new steps."""
         if (
             ep.source != ("mock" if self.synthetic else "online")
             or ep.episode_id in self.ids
@@ -123,6 +126,7 @@ class Trainer:
             "demo_hash": demo_hash,
             "git": revision,
             "task": self.task,
+            "alignment_rule": self.alignment_rule,
             "rng": json.dumps(self.rng.bit_generator.state),
             "torch_rng": torch.random.get_rng_state(),
             "cuda_rng": torch.cuda.get_rng_state_all() if self.learner.device.type == "cuda" else [],
@@ -130,6 +134,7 @@ class Trainer:
         with NamedTemporaryFile(dir=path.parent) as tmp:
             torch.save(data, tmp)
             tmp.flush()
+            os.fsync(tmp.fileno())
             path.hardlink_to(tmp.name)
 
 
@@ -161,6 +166,7 @@ def prepare(demos, online, *, resume=None, config=CONFIG, seed=0, device="cpu", 
 
     trainer = Trainer(approved(), cfg, schedule, seed=seed, device=device, synthetic=synthetic)
     trainer.task = data["task"]
+    trainer.alignment_rule = data.get("alignment_rule")
     if trainer.demos.setup != (data["checkpoint_id"], data["calibration_id"]):
         raise ValueError("Different calibration or π0.5 checkpoint")
     if not online.is_dir():
@@ -170,6 +176,8 @@ def prepare(demos, online, *, resume=None, config=CONFIG, seed=0, device="cpu", 
         ckpt = torch.load(resume, weights_only=True, map_location="cpu")
         if (
             ckpt["synthetic"] != synthetic
+            or ckpt.get("alignment_rule") != trainer.alignment_rule
+            or ckpt["task"] != trainer.task
             or ckpt["demo_hash"] != demo_hash
             or ckpt["schedule"] != asdict(schedule)
             or ckpt["setup"] != trainer.demos.setup
@@ -184,13 +192,15 @@ def prepare(demos, online, *, resume=None, config=CONFIG, seed=0, device="cpu", 
     return trainer, demo_hash, previous
 
 
-def ingest(trainer, path, index, previous):
-    """Add online file `index`. Files already in the checkpoint history only refill replay."""
+def ingest(trainer, path, index, previous, *, numbered=False):
+    """Alg1 L10: add online file `index`. Files already in the checkpoint history only refill replay."""
     record = (path.name, digest(path))
     restore = index < len(previous)
     if restore and previous[index] != record:
         raise ValueError(f"Episode order or content changed at {path.name}")
     ep = Episode.load(path)
+    if numbered and (ep.episode_id != path.stem or path.name != f"{index + 1:06d}.npz"):
+        raise ValueError("Wrong online episode number")
     metrics = trainer.add(ep, replay_only=restore)
     trainer.history.append(record)
     return ep, metrics, restore
@@ -199,6 +209,8 @@ def ingest(trainer, path, index, previous):
 def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="cpu"):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
+    if partial := sorted(output.parent.glob(f"{output.stem}.ep*.pt")):
+        raise FileExistsError(f"{partial[0]}: choose a new --output")  # checked before hours of training
     trainer, demo_hash, previous = prepare(demos, online, resume=resume, config=config, seed=seed, device=device)
     files = sorted(online.glob("*.npz"))
     if len(files) < len(previous):

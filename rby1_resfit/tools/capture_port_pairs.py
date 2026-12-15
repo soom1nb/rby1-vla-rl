@@ -180,6 +180,26 @@ def connect_read_only(address: str):
     return robot
 
 
+def fresh_reader(robot, *, retries: int = 10, sleep=time.sleep):
+    """q26 from a state whose SDK time advanced. A repeated time is read again (N7), never a crash
+    that would lose the pairs already taken."""
+    last = -np.inf
+
+    def read() -> np.ndarray:
+        nonlocal last
+        for _ in range(retries):
+            state = robot.get_state()
+            ts = state.timestamp
+            ts = float(ts.timestamp() if hasattr(ts, "timestamp") else ts)
+            if np.isfinite(ts) and ts > last:
+                last = ts
+                return np.asarray(state.position, dtype=np.float64)
+            sleep(1 / 300)
+        raise ValueError("로봇 상태 시각이 갱신되지 않는다. 다시 누른다")
+
+    return read
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--output", type=Path, required=True, help="new pairs NPZ, e.g. calib/pairs_20261215.npz")
@@ -196,7 +216,7 @@ def main(argv=None) -> None:
         raise SystemExit("[pairs] 키 입력용 터미널(tty)에서 실행해야 한다")
     address = yaml.safe_load(args.config.read_text())["robot"]["address"]
     robot = connect_read_only(address)
-    capture = PairCapture(lambda: robot.get_state().position, samples=args.samples, tolerance=args.tolerance)
+    capture = PairCapture(fresh_reader(robot), samples=args.samples, tolerance=args.tolerance)
     keys: queue.Queue[str] = queue.Queue()
     listener = StdinKeyListener(keys.put)
     print(HELP, flush=True)
@@ -212,7 +232,7 @@ def main(argv=None) -> None:
                 continue
             try:
                 message = capture.key(ch)
-            except Stationary as exc:
+            except ValueError as exc:  # Stationary, or no fresh state: keep the pairs taken so far
                 message = str(exc)
             if message in ("done", "abort"):
                 result = message

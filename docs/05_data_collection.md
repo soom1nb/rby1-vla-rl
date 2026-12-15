@@ -1,5 +1,7 @@
 # 05 시연 데이터 수집
 
+[현장용 녹화 키 안내표](recording_keys.md) · [포트 자세 기록과 파일럿 분석](../rby1_resfit/README.md)
+
 > 목적: π0.5 학습용 시연 100개(전체 80 + 정렬 전용 20)를 같은 조건에서 수집하고, 정렬 시작 표시·토크/전류 로그와 함께 검수·변환하는 절차를 정한다.
 > 12/15 수집 전 파일럿 5개로 녹화 래퍼, 실측 fps, 정렬 표시, 힘 임계 후보, 학습 파이프라인을 한 번에 확인한다(§7, §8).
 
@@ -11,28 +13,31 @@
 
 | 항목 | 값 | 근거 |
 |---|---|---|
-| 손 배치 | 손 A = 오른손(집기, 보드 지지), 손 B = 왼손(정렬, 삽입). config `insert_hand: left` | ADR-020 |
-| 지시문 | `pick up the connector, hand it over to the other hand, and insert it into the port`(하나만) | ADR-021 |
+| 손 배치 | 손 A = 오른손(헤드 파지, 보드 지지), 손 B = 왼손(최초 파지, 재파지, 정렬, 삽입). config `insert_hand: left` | ADR-020 |
+| 지시문 | `configs/robot.yaml`의 `task_prompt` 하나: `Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand.` | ADR-035 |
+| 이전 지시문 | `legacy_task_prompts`에 적힌 지시문(이전 `pick up the connector, hand it over to the other hand, and insert it into the port`)으로 녹화한 시연은 운영자가 동작 순서를 `--task-order final`로 기록한 것만 QA가 받는다. 옛 순서(`legacy`)이거나 기록이 없으면 제외한다. 받은 시연의 검수 결과와 v2.1 변환·a_base 사전계산은 최종 지시문을 쓴다 | ADR-042, ADR-044 |
 | 제어 모드 | position 모드(`use_impedance=false`, 공식 기본). 시연과 실행이 같다 | ADR-022 |
 | 단계 키 | 보조자가 녹화 래퍼 터미널(ssh)에서 키를 누른다 | ADR-023 |
 | fps | 30 | ADR-011 |
 | 프로젝트 경로 | 개발 PC는 클론한 폴더, UPC와 서버 예시는 `~/rb` | ADR-025 |
-| 데이터 경로 | `export HF_LEROBOT_HOME=$HOME/.cache/huggingface/lerobot`(lerobot 기본값을 명시). 본 데이터셋은 `$HF_LEROBOT_HOME/local/rby1_connector_insertion`, 파일럿은 `.../local/rby1_connector_pilot` | lerobot 0.5.1 `utils/constants.py:66-67` |
+| 데이터 경로 | `export HF_LEROBOT_HOME=$HOME/.cache/huggingface/lerobot`(lerobot 기본값을 명시). 녹화 세션마다 `--dataset.root` 이름 뒤에 날짜·시간이 붙는다. 본 데이터셋은 `$HF_LEROBOT_HOME/local/rby1_connector_insertion_YYYYMMDD_HHMMSS`, 파일럿은 `.../local/rby1_connector_pilot_YYYYMMDD_HHMMSS`다(§3-1). 검수 전에 세션을 하나로 합친다(§6) | lerobot 0.5.1 `utils/constants.py:66-67`, `third_party/lerobot/src/lerobot/configs/dataset.py:78-89` |
 
-- 카메라 시리얼은 `rby1_resfit/configs/robot.yaml`에 채운다. 래퍼가 이 값으로 `--robot.cameras`를 만든다. 비어 있으면 시작을 거부한다.
+- UPC에서 `python -m rby1_resfit.tools.setup_cameras`로 `rby1_resfit/configs/robot.local.yaml`을 만든다. 장비 설정은 Git에 포함하지 않는다. 래퍼가 이 값으로 `--robot.cameras`를 만든다. 비어 있으면 시작을 거부한다.
 
 ## 1. 작업 환경 고정 (12/14)
 
 | 항목 | 방법 |
 |---|---|
 | 책상·보드 | 보드를 클램프로 작업대에 고정한다. 책상 모서리와 보드 위치를 테이프로 표시한다. 보드를 옮기면 포트 캘리브레이션을 다시 한다(`docs/04` §2-2) |
-| 케이블 시작 위치 | 오른손이 닿는 책상 영역(예: 10×10 cm)과 방향 범위(예: ±30°)를 테이프로 표시한다. 시연마다 영역 안에서 바꾼다 [결정 필요] |
+| 케이블 시작 위치 | 왼손이 닿는 책상 영역(예: 10×10 cm)과 방향 범위(예: ±30°)를 테이프로 표시한다. 시연마다 영역 안에서 바꾼다 [결정 필요] |
 | 커넥터 표시선 | 파지 위치 표시선(왼손)과 완전 삽입 깊이 표시선(`docs/04` §4) |
 | 리셋 지그 | 정렬 전용 시연과 RL 리셋에 쓴다. 위치를 고정하고 표시한다(`docs/04` §3) |
 | 카메라 | front, left(손 B 손목), right(손 A 손목) RealSense. 손목 마운트 나사를 고정한다. 조명은 고정하고 창가 직사광을 피한다 |
 | 회전 | 손목 카메라는 480×640, `rotation: 90`(공식 템플릿, `LRR/config_rby1.py:60-82`). CLI JSON에서는 `"rotation": 90`으로 쓴다(lerobot 0.5.1 파서로 확인. `"ROTATE_90"`도 받는다) |
 
 ## 2. 시연 구성
+
+전체 녹화 순서는 왼손 최초 파지 → 오른손 헤드 파지와 왼손 놓기 → 방향을 맞추며 왼손 재파지 → 오른손 놓기와 보드 지지, 왼손 포트 접근 → 정밀 정렬 → 완전 삽입이다. 보조자는 포트 앞 정밀 정렬 시작에만 `a`를 누른다. 재전달 과정의 방향 맞추기는 이 경계보다 앞선다. 정렬 전용 녹화는 재파지까지 마친 상태에서 시작한다. 양손 전환 순서는 영상을 보며 검수한다.
 
 | 종류 | 수 | 래퍼 모드 | 시작 상태 | 끝 |
 |---|---|---|---|---|
@@ -41,47 +46,47 @@
 
 - **에피소드의 마지막 프레임 = 체결 완료 프레임**으로 쓴다(`docs/07` §4). 완전 체결을 확인한 보조자가 `1`을 눌러 성공으로 종료한다. 영상에서 마지막 프레임에 체결이 실제로 보이는지 확인한다.
 - 실패한 시연은 그 자리에서 `r`로 재녹화한다. 저장 후 실패를 알았으면 `edit_stage_meta --outcome failure`로 수정한다. QA에서 제외한다.
-- 정렬 전용 시연의 시작 조건 샘플 id는 `n`(메모)으로 남긴다.
+- 정렬 전용 시연의 시작 조건 샘플 ID는 녹화 후 `edit_stage_meta --note`로 남긴다.
 
 ## 3. 녹화 래퍼 (`rby1_resfit/data/record_with_stages.py`)
 
 ### 3-1. 동작
 
 - 프로젝트용 녹화 인자를 `record_with_stages.py`의 `RECORD_KEYS`에서 검사하고 `lerobot_record.main()`에 전달한다. 데이터셋 형식, feature, `robot_type`(rby1)은 공식 녹화와 같다.
+- **세션 폴더**: 새로 녹화할 때마다 공식 `lerobot-record`처럼 이름 뒤에 `_YYYYMMDD_HHMMSS`를 붙인다. 같은 인자로 다시 실행해도 새 폴더에 저장된다. 래퍼는 LeRobot의 `DatasetRecordConfig.stamp_repo_id()`(`third_party/lerobot/src/lerobot/configs/dataset.py:78-89`, 공식 녹화의 호출은 `scripts/lerobot_record.py:462`)를 그대로 호출한다. 공식 녹화는 `--dataset.root`를 주면 `repo_id`에만 붙이고 폴더 이름은 그대로 두지만, 래퍼는 같은 꼬리를 `--dataset.root`(없으면 `$HF_LEROBOT_HOME/<repo_id>`)와 `--stage.meta_dir`에도 붙인다. 별도 기록 폴더는 `<세션 폴더>_resfit_meta`다. 시작 로그 `[stage] dataset=... meta=...`에 실제 경로가 나온다. 별도 JSON의 `repo_id`는 날짜 없는 값으로 두어 변환기 검사(`REPOS`, `_v21` 이름)를 그대로 통과한다. 설치된 lerobot에 `stamp_repo_id`가 없으면 같은 형식(`datetime.now().strftime("_%Y%m%d_%H%M%S")`)으로 만든다.
+- **이어 녹화**: 특정 세션에 더 녹화하려면 `--resume=true`와 함께 그 세션 폴더(날짜 포함)를 `--dataset.root`로 준다. 이때는 날짜를 붙이지 않는다. 보통은 새 세션으로 녹화하고 §6에서 합친다.
 - 녹화 프로세스 안에서 아래 함수를 감싸고 종료 시 원래 함수를 복구한다. 래퍼는 기존 UPC 플러그인과의 호환을 위해 전송 전에 플러그인과 동일한 관절·그리퍼 제한을 적용한다. LeRobot `action`에는 이 목표 명령을 저장한다. 실제 관절 위치는 `observation.state`와 별도 기록에서 확인한다.
 
 | 래핑 지점 | 목적 | 근거 |
 |---|---|---|
 | `lerobot_record.make_robot_from_config` → `RecordingRby1`(Rby1 서브클래스) | `get_observation`이 읽은 **같은 SDK state**에서 26축 position, velocity, torque, current, gravity, target_position을 잡는다. 추가 gRPC 호출이 없다 | `LRR/rby1.py:538`(get_state 1회), `:550`(`_read_ee_observation(obs, state)` 항상 호출), `SDK/python/robot_state.cpp:695-699,707` |
 | `LeRobotDataset.add_frame / save_episode / clear_episode_buffer` | 프레임 인덱스 집계(lerobot과 동일 규칙), 에피소드별 JSON과 npz 저장, 재녹화 시 표시 폐기 | lerobot 0.5.1 `datasets/dataset_writer.py:179-180`(frame_index = buffer size, timestamp = frame_index/fps), `:130`(episode_index = total_episodes) |
-| `lerobot_record.init_keyboard_listener` | 터미널 리스너를 하나만 두고 보조자 키로 LeRobot의 `events`를 제어한다 | LeRobot 0.6.2의 터미널 리스너와 키 입력 충돌 방지 |
+| `lerobot_record.init_keyboard_listener` | 저장소에 포함된 LeRobot의 `TerminalKeyListener`(`third_party/lerobot/src/lerobot/utils/keyboard_input.py:181`) 하나로 입력을 읽고 `apply_recording_control`(`:153`)로 방향키를 처리한다. `Esc` 단독은 무시한다 | LeRobot 0.6.2의 터미널 리스너와 키 입력 충돌 방지 |
 | `lerobot_record.record_loop` | 리셋과 녹화 구분, 시간 초과 판정, 빈 에피소드 저장 방지 | 녹화 호출에는 `dataset`이 있다 |
 
 - **record 루프 확인**: lerobot 0.5.1, 0.6.1, 0.7.1의 `scripts/lerobot_record.py`가 모두 같은 구조다. 순서는 `record_loop`(프레임마다 `get_observation` 1회 → `add_frame`), 리셋 `record_loop`(dataset 없음), 재녹화면 `clear_episode_buffer`, 아니면 `save_episode`다. 세 버전 모두 위 이름들을 `lerobot_record` 모듈로 import한다.
   - 플러그인(`lerobot-async-rby1`)이 쓰는 import(`lerobot.types`, `lerobot.utils.feature_utils`)로 보면 UPC의 lerobot은 0.5.1과 0.6.0 사이의 git 버전으로 추정된다. [추정] 정확한 버전은 파일럿 P0에서 확인한다.
   - 래퍼는 시작할 때 위 이름들이 있는지 검사하고, 없으면 녹화를 시작하지 않는다.
-- **보조자 키**(래퍼를 실행한 터미널)
+- **보조자 키**(래퍼를 실행한 터미널). 저장소 루트에서 `source ./env.sh`를 먼저 실행한다. LeRobot 기본 조작에 `a`, `1`, `0`만 추가했다.
 
 | 키 | 동작 |
 |---|---|
 | `a` | 정렬 시작 = 지금까지 저장된 마지막 프레임. 다시 누르면 덮어쓰고 알린다. 리셋 중 또는 마지막 프레임 후 0.5초 이상 지났으면 무시한다. 실장비 정렬 전용 모드에서는 이 키 이후 저장되는 첫 프레임을 0으로 둔다 |
-| `u` | 전체 모드 정렬 시작 표시 취소 |
 | `1` / `0` | 현재 녹화를 성공 / 실패로 끝낸다. 성공에는 정렬 시작 프레임과 후속 관측이 필요하다 |
-| `f` | 현재 녹화에 실패를 표시한다. 다시 눌러도 실패가 유지된다 |
-| `n` | 현재 또는 직전 에피소드 메모 입력(Enter로 끝). 메모 중에도 `q`는 녹화를 중단한다 |
-| `e` / `r` / `q` | 에피소드 또는 리셋 종료 / 재녹화 / 녹화 중단. `e`만 누르면 미판정으로 저장된다 |
-| `h` | 도움말 |
+| `→` / `n` | 현재 녹화 또는 리셋을 끝낸다. 성공 판정은 `1`로만 기록한다 |
+| `←` / `r` | 저장 전 현재 시연과 표시를 버리고 재녹화한다 |
+| `q` | 녹화 세션을 중단한다. 녹화 중에 누르면 그 에피소드는 `aborted`다. 판정(`1`/`0`/시간 초과) 뒤 리셋 구간에서 누르면 판정을 유지한 채 저장하고 끝낸다. `Esc` 단독 입력은 무시한다(ssh에서 쪼개진 방향키의 ESC 바이트로 녹화가 끊기지 않게 한다) |
 
 - 전체 모드에서 `a` 없이 저장된 에피소드는 **저장 직후 경고**(벨 포함)를 띄우고, 세션이 끝날 때 목록을 다시 출력한다.
-- 실장비 정렬 전용 모드는 `a` 입력 전에도 텔레옵으로 로봇을 조작한다. 이 준비 구간은 저장하지 않는다. 준비 시간도 `episode_time_s`에 포함된다. 리셋 구간이라면 `e`로 리셋을 마친 뒤 다음 녹화에서 `a`를 누른다. 모의 정렬 전용 모드만 첫 프레임을 자동 저장한다.
+- 실장비 정렬 전용 모드는 `a` 입력 전에도 텔레옵으로 로봇을 조작한다. 이 준비 구간은 저장하지 않는다. 준비 시간도 `episode_time_s`에 포함된다. 리셋 구간이라면 `→`로 리셋을 마친 뒤 다음 녹화에서 `a`를 누른다. 모의 정렬 전용 모드만 첫 프레임을 자동 저장한다.
 - `a`를 누르기 전에 정렬 전용 녹화를 끝내 저장할 프레임이 없으면 세션을 종료한다. 빈 데이터셋 폴더가 생겼으면 다음 세션은 다른 빈 경로에 시작한다.
-- `q`는 녹화 중단 키다. 로봇 비상정지는 장비 절차를 따른다.
+- `q`만 녹화 중단 키다. 로봇 비상정지는 장비 절차를 따른다.
 - 시작 전에 거부하는 경우
   - `--dataset.single_task`가 config 지시문과 다를 때
   - `--dataset.fps`가 30이 아닐 때
-  - 데이터셋 폴더가 이미 있는데 `--resume=true`가 없을 때
+  - 날짜가 붙은 세션 폴더가 이미 있을 때(같은 초에 두 번 시작한 경우). 1초 뒤 다시 실행한다
   - 모드 누락, 중복·알 수 없는 옵션, 잘못된 리더암 종류, `--dataset.push_to_hub=false` 누락, CLI 카메라 덮어쓰기
-  - 실장비용 `--stage.mock=false --stage.confirm_real=true` 두 옵션 중 하나만 지정한 경우. 모의 검사는 `--stage.mock=true`만 쓴다.
+  - 실장비용 `--stage.mock=false`와 `--stage.confirm_real=true` 중 하나만 지정한 경우. 실장비 카메라 시리얼은 `--stage.config=rby1_resfit/configs/robot.local.yaml`(`tools.setup_cameras`가 만든 파일)로 준다. 모의 검사는 `--stage.mock=true`만 쓴다.
   - 실장비에서 카메라 시리얼 3개가 비어 있거나 중복된 경우, TTY가 없는 경우, 로봇 주소가 YAML과 다른 경우. 실장비 구성에 한해 모델과 버전을 조회하고 Model M 1.2가 확인된 경우에만 녹화 준비를 계속한다.
   - 모의 데이터와 실제 데이터를 섞어 이어 녹화하는 경우, 기존 데이터와 별도 기록의 에피소드 수가 다른 경우
 
@@ -93,15 +98,15 @@
 | 프레임 정합 | 5 에피소드 모두 parquet = npz = JSON 프레임 수. `frame_index`와 `timestamp`가 완전히 같음 |
 | 호출 빈도 | `get_observation`이 녹화 프레임마다 정확히 1회 |
 | 실측 fps | 29.9 Hz, 최대 간격 34 ms |
-| 키 | `a`/`f`/`n`/`e`/`r` 동작. 리셋 구간 `a` 거부, 재녹화 시 표시 폐기, `a` 누락 경고, 정렬 전용 자동 0, `--resume` 이어 녹화(에피소드 3, 4) |
+| 당시 키 | 정렬 표시 및 재녹화 동작. 리셋 구간 `a` 거부, 재녹화 시 표시 폐기, `a` 누락 경고, 정렬 전용 자동 0, `--resume` 이어 녹화(에피소드 3, 4) |
 | 입력 검증 | 기존 폴더, 지시문 불일치, 빈 시리얼을 모두 거부 |
 
-- 통합 후 LeRobot 0.6.2 모의 재검증에서 10프레임째 `q`는 중단, 30프레임 제한시간 경과는 시간 초과, `f` 후 `e`는 실패로 저장됐다. 준비 9프레임을 제외한 정렬 전용 시험에서 저장된 11프레임은 0부터 시작했고 Parquet과 NPZ 시간축이 같았다.
+- 통합 후 LeRobot 0.6.2 모의 재검증에서 10프레임째 `q`는 중단, 30프레임 제한시간 경과는 시간 초과로 저장됐다. 준비 9프레임을 제외한 정렬 전용 시험에서 저장된 11프레임은 0부터 시작했고 Parquet과 NPZ 시간축이 같았다.
 - 실로봇에서는 카메라 3대, 그리퍼 버스, 영상 인코딩 부하로 fps가 달라질 수 있다 → 파일럿 P2에서 확인한다.
 
 ## 4. 에피소드 메타데이터 (데이터셋 폴더 **밖**에 둔다)
 
-`<dataset.root>_resfit_meta/` (예: `$HF_LEROBOT_HOME/local/rby1_connector_pilot_resfit_meta/`)
+`<세션 폴더>_resfit_meta/` (예: `$HF_LEROBOT_HOME/local/rby1_connector_pilot_20261215_101500_resfit_meta/`). `merge_sessions`가 합친 데이터셋은 `<출력>_resfit_meta/`에 번호를 다시 매긴 사본을 둔다(§6)
 - 원본 v3와 별도 기록을 함께 보존한다. 변환기는 두 폴더를 읽고 검수 통과분을 새 경로에 쓴다.
 
 | 파일 | 내용 |
@@ -131,10 +136,20 @@ GPU 서버에서 `~/rb`로 이동한 뒤 실행한다. 이 PC에서 작업할 �
 
 원본 v3 폴더와 같은 위치에 `<원본>_resfit_meta`가 있어야 한다. 별도 위치라면 두 명령에 같은 `--meta-dir`를 추가한다. 입력 폴더 이름은 자유롭지만 출력은 녹화 당시 `repo_id`에 `_v21`을 붙인 경로여야 한다. 아래 예시는 본 학습용이고 파일럿은 §8에 있다.
 
+**세션 합치기**: 녹화 세션마다 폴더가 따로 생기므로(§3-1) 먼저 하나로 합친다. 이후 검수, 지시문 통일, 변환, RL 사전 계산(`precompute_base_actions --root`)은 합친 폴더 하나에 한 번씩 실행한다. `merge_sessions`는 v3 데이터를 LeRobot 공식 병합 함수 `merge_datasets`(`third_party/lerobot/src/lerobot/datasets/dataset_tools.py:271`)로 합친다. 이 함수는 `lerobot-edit-dataset --operation.type merge`가 쓰는 것과 같다(`scripts/lerobot_edit_dataset.py:487-529`). 별도 기록(JSON·NPZ)도 같은 순서로 번호를 다시 매겨 `<출력>_resfit_meta`에 복사한다.
+- LeRobot이 필요하다. 저장소 루트에서 `source ./env.sh`를 먼저 실행하면 저장소의 LeRobot 0.6.2(`third_party/lerobot`)를 쓴다.
+- 에피소드 번호는 `--sources`에 적은 순서를 따른다. 아래 glob은 날짜순이다. 날짜 꼬리가 정확히 `_8자리_6자리`인 폴더만 고르므로 `_resfit_meta` 폴더는 섞이지 않는다. 날짜 없는 예전 폴더도 `--sources`에 넣을 수 있다.
+- 각 JSON의 `episode_index`, `torque_file`, `dataset_root`는 합친 폴더 기준으로 바뀐다. 원래 위치는 `source_dataset_root`, `source_episode_index`에 남는다. 별도 기록이 없는 에피소드는 합친 뒤에도 없으므로 QA가 제외한다(출력 `missing_sidecars`).
+- 녹화 `repo_id`가 다른 세션(본 데이터와 파일럿)을 섞으면 거부한다. 출력 폴더가 이미 있으면 거부한다. 새 세션을 추가하면 새 출력 이름으로 다시 합친다. 원본 세션과 별도 기록은 바뀌지 않는다.
+- 모의 검증: `rby1_resfit/e2e.py` 1번이 같은 인자로 두 번 녹화해 세션 폴더 2개가 생기는지 확인한다. 이어서 합치기 → QA → 변환 → norm stats를 실행하고, 5번이 합친 폴더로 사전 계산을 실행한다.
+
 ```bash
 set -e
 export HF_LEROBOT_HOME="$HOME/rb_data/approved"
-raw="$HOME/rb_data/rby1_connector_insertion"
+python -m rby1_resfit.data.merge_sessions \
+  --sources "$HOME"/rb_data/rby1_connector_insertion_????????_?????? \
+  --output "$HOME/rb_data/rby1_connector_insertion_merged_$(date +%Y%m%d)"
+raw="$HOME/rb_data/rby1_connector_insertion_merged_$(date +%Y%m%d)"
 python -m rby1_resfit.data.qa_episodes --source "$raw"
 python -m third_party.lerobot_conversion.convert_v3_to_v2 \
   --source "$raw" --destination "$HF_LEROBOT_HOME/local/rby1_connector_insertion_v21"
@@ -143,6 +158,14 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
 - `qa_episodes`는 왼손 삽입, Model M 1.2, 실제 녹화, 명시적 성공, 유효한 정렬 구간과 다음 관측을 확인한다. 16개 관절·그리퍼 순서와 카메라 3개를 검사한다. Parquet과 별도 JSON·NPZ의 길이, 시간, 14개 관절 위치와 실제 프레임 간격을 대조한다. 기존 기본 성공 표시만 있는 기록과 모의·실패·중단·시간 초과·미판정 시연은 제외한다.
 - 출력의 `accepted_ids`와 `excluded`를 §5의 영상 검수 결과와 대조한다. 영상 내용과 체결 성공 판정은 작업자가 확인한다. 채택 0건, 파일 불일치로 변환 중단, 검수 결과 불일치 시 학습을 진행하지 않는다.
 - 변환기도 검수를 다시 수행한다. 원본 v3와 별도 기록은 그대로 보존한다. 새 v2.1 폴더에 연속된 에피소드·프레임 번호, 개별 영상과 선택된 시연의 통계를 쓴다. 영상은 PyAV로 정확한 프레임을 잘라 H.264 CRF 0으로 저장하므로 여유 공간을 확인한다.
+- **지시문 통일(ADR-042)**: 별도 JSON의 `task`가 `task_prompt`이거나 `legacy_task_prompts` 중 하나면 받는다. 그 밖의 지시문은 제외 사유 `task prompt is neither ...`로 제외한다. 옛 지시문 에피소드는 `edit_stage_meta --task-order final|legacy`로 실제 동작 순서를 기록해야 하고, `final`만 받는다(ADR-044). 검수 출력과 `resfit_selection.json`의 `episodes`에 에피소드마다 상태, 녹화 지시문, `task_order`, 지시문 처리, 제외 사유가 남는다. 받은 시연은 검수 결과에서 `task`를 최종 지시문으로 바꾸고 원래 값을 `recorded_task`에 둔다. 그래서 변환기의 `meta/tasks.jsonl`·`episodes.jsonl`과 RL 사전 계산은 최종 지시문을 쓰고, `meta/resfit_selection.json`의 `recorded_tasks`(원래 지시문별 개수)에 원래 지시문이 남는다. 원본 v3와 별도 JSON은 바꾸지 않는다.
+- 한 v3 데이터셋에 지시문이 둘 이상 섞이면(`total_tasks` > 1) 변환기가 거부한다(`third_party/lerobot_conversion/convert_v3_to_v2.py:155`). 녹화 래퍼는 이어 녹화할 때 지시문이 다르면 시작하지 않고(`record_with_stages.py`의 resume 검사), 로컬 설정의 지시문이 최종 지시문과 다르면 시작하지 않는다.
+- **지시문이 섞인 v3(ADR-047)**: 변환기는 데이터셋 전체의 `total_tasks`를 보므로 옛 지시문 에피소드를 QA에서 제외해도 거부한다. 옛 에피소드가 적든 많든 먼저 사본을 만든다. 원본과 별도 기록은 바꾸지 않는다. 데이터셋의 바뀌지 않는 파일은 하드 링크이고, 별도 기록 폴더는 실제로 복사한다.
+  ```bash
+  python -m rby1_resfit.data.unify_task --source "$raw" --output "${raw}_onetask"
+  raw="${raw}_onetask"   # 이후 qa_episodes, 변환기, precompute_base_actions는 사본으로
+  ```
+  사본에서 바뀌는 것은 `meta/tasks.parquet`(최종 지시문 하나), `info.json`의 `total_tasks`, 에피소드의 `tasks`, 프레임의 `task_index`(0), 그리고 `task_order final`인 옛 지시문 에피소드의 별도 JSON `task`(원래 값은 `original_task`, QA가 `recorded_task`로 쓴다)뿐이다. 순서 기록이 없거나 `legacy`인 에피소드는 별도 JSON의 지시문을 그대로 두므로 QA가 `v3/sidecar mismatch`로 계속 제외한다. 옛 에피소드가 적어 버릴 때는 `--task-order`를 기록하지 않거나 `legacy`로 두면 된다.
 - 출력의 `meta/resfit_selection.json`은 원본 ID와 새 ID, 프레임 수, 제외 사유와 Parquet SHA-256을 담는다. OpenPI는 정규화와 학습 때 이 목록과 파일을 대조한다. RL 사전 계산은 **원본 v3와 해당 별도 기록**을 읽어 같은 검수 기준을 적용한다. 온라인 RL의 실패 전이는 별도로 유지한다.
 - 기존 출력·백업·원본을 이동하거나 지우지 않는다. 재변환할 때는 새로운 상위 경로를 `HF_LEROBOT_HOME`으로 지정하고 기존 결과를 보존한다. 학습 통계와 실험 경로는 `docs/06` §2를 따른다.
 
@@ -153,11 +176,11 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
 | # | 확인 항목 | 방법 | 통과 기준 | 결과 기록 |
 |---|---|---|---|---|
 | P0 | 설치 버전과 래핑 지점 | §7-1 명령 | lerobot 버전이 출력된다. `_read_ee_observation(obs, state)` 행이 보인다. UPC에서 mock 녹화 1개가 성공한다 | worklog |
-| P1 | **`--dataset.root` 의미** [미확인 해소] | 파일럿 후 `ls $HF_LEROBOT_HOME/local/rby1_connector_pilot/meta/info.json` | root가 데이터셋 폴더 자체다(lerobot 0.5.1 `datasets/dataset_metadata.py:619`). 위 파일이 바로 있다 | 이 표 |
+| P1 | **`--dataset.root` 의미** [미확인 해소] | 파일럿 후 `ls -d $HF_LEROBOT_HOME/local/rby1_connector_pilot_????????_??????/meta/info.json` | root가 데이터셋 폴더 자체다(lerobot 0.5.1 `datasets/dataset_metadata.py:619`). 세션마다 위 파일이 바로 있다 | 이 표 |
 | P2 | **실측 fps, 프레임 드롭** | `pilot_report` 1번. 녹화 로그에 `Record loop is running slower` 경고가 있는지 | 중앙 fps ≥ 29.5, 1.5배 간격 초과 0~1%, 경고 없음 | `docs/03` §4 |
 | P3 | **`get_observation` 호출 빈도** [미확인 해소] | `pilot_report` 1번 `obs_calls_per_frame` | `[1]`(녹화 프레임당 1회) | 이 표 |
 | P4 | **손목 카메라 회전 CLI 표기** [미확인 해소] | 녹화 시작 로그의 config 출력에서 `rotation`, `pilot_report --frames-out` PNG의 방향 | `rotation: ROTATE_90`으로 파싱되고, 영상이 똑바로 선 방향(480×640)이다 | 이 표 |
-| P5 | **터미널 키 조작** | ssh 터미널에서 모의 녹화 | `a`, `1`, `0`, `e`, `r`, `q`가 한 번씩만 적용된다 | 이 표 |
+| P5 | **터미널 키 조작** | ssh 터미널에서 모의 녹화 | `a`, `1`, `0`, `→`, `←`, `q`가 한 번씩만 적용되고, `Esc` 단독은 무시된다 | 이 표 |
 | P6 | **정렬 시작 JSON과 영상 프레임 일치** | `pilot_report --frames-out`이 정렬 프레임 −15/0/+15의 left, front PNG를 만든다 | 0번 PNG에서 핸드오버가 끝났고(오른손 놓음, 왼손 쥠) 포트 앞이다. 어긋남 ≤ 15프레임 | 이 표, 어긋나면 키 누르는 시점을 보조자와 다시 맞춘다 |
 | P7 | **삽입 구간 토크·전류 분포** | `pilot_report` 3번(관절별 p50/p99/p99.9/max, 자유공간과 삽입 구간) | 후보 τ_th, i_th와 자유공간 잡음 대비 여유가 계산된다 | `docs/08` §4 표 "파일럿 후보" |
 | P8 | 손 B EE 속도 | `pilot_report` 4번 | 후보 v_port가 계산된다 | `docs/08` §4 표 |
@@ -180,7 +203,7 @@ mock_dir=$(mktemp -d)
 python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=true \
   --robot.type=rby1 --teleop.type=rby1_leader_arm \
   --dataset.repo_id=local/resfit_mock --dataset.root="$mock_dir/trial" --dataset.push_to_hub=false \
-  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.single_task="Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand." \
   --dataset.fps=30 --dataset.num_episodes=1 --dataset.episode_time_s=10 --play_sounds=false
 echo "$mock_dir"
 ```
@@ -188,22 +211,25 @@ echo "$mock_dir"
 **[UPC]** `cd ~/rb` — 파일럿 전체 모드 4개(**사용자 실행, 로봇이 움직인다**)
 ```bash
 mkdir -p ~/rb_logs
-python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=false --stage.confirm_real=true \
+python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=false --stage.confirm_real=true --stage.config=rby1_resfit/configs/robot.local.yaml \
   --robot.type=rby1 --robot.address=192.168.30.1:50051 --teleop.type=rby1_leader_arm \
   --dataset.repo_id=local/rby1_connector_pilot --dataset.root=$HF_LEROBOT_HOME/local/rby1_connector_pilot \
   --dataset.push_to_hub=false \
-  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.single_task="Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand." \
   --dataset.fps=30 --dataset.num_episodes=4 --dataset.episode_time_s=120 --dataset.reset_time_s=120 \
   --play_sounds=false 2>&1 | tee ~/rb_logs/pilot_full_$(date +%m%d_%H%M).log
+pilot=$(ls -d $HF_LEROBOT_HOME/local/rby1_connector_pilot_????????_?????? | tail -1)   # 방금 만든 세션 폴더(로그의 [stage] dataset=)
+echo "$pilot"
 ```
+- 아래 파일럿 명령은 같은 터미널에서 `$pilot` 세션에 이어 녹화한다(`--resume=true`, 날짜 붙이지 않음). 터미널을 새로 열었으면 위 `pilot=` 줄을 다시 실행하고 경로를 확인한다.
 
 **[UPC]** `cd ~/rb` — 파일럿 정렬 전용 1개(**사용자 실행**)
 ```bash
-python -m rby1_resfit.data.record_with_stages --stage.mode=align_only --stage.mock=false --stage.confirm_real=true --resume=true \
+python -m rby1_resfit.data.record_with_stages --stage.mode=align_only --stage.mock=false --stage.confirm_real=true --stage.config=rby1_resfit/configs/robot.local.yaml --resume=true \
   --robot.type=rby1 --robot.address=192.168.30.1:50051 --teleop.type=rby1_leader_arm \
-  --dataset.repo_id=local/rby1_connector_pilot --dataset.root=$HF_LEROBOT_HOME/local/rby1_connector_pilot \
+  --dataset.repo_id=local/rby1_connector_pilot --dataset.root="$pilot" \
   --dataset.push_to_hub=false \
-  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.single_task="Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand." \
   --dataset.fps=30 --dataset.num_episodes=1 --dataset.episode_time_s=60 --dataset.reset_time_s=120 \
   --play_sounds=false 2>&1 | tee ~/rb_logs/pilot_align_$(date +%m%d_%H%M).log
 ```
@@ -211,27 +237,27 @@ python -m rby1_resfit.data.record_with_stages --stage.mode=align_only --stage.mo
 
 **[UPC]** `cd ~/rb` — (선택) 빈 그리퍼 닫힘 1개(**사용자 실행**). g_empty 후보용이다. 커넥터 없이 손 B 그리퍼를 2 s 이상 닫고 `n`으로 "empty close" 메모 후 `0`으로 끝낸다. 파일럿 5개 뒤라 에피소드 번호는 5다
 ```bash
-python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=false --stage.confirm_real=true --resume=true \
+python -m rby1_resfit.data.record_with_stages --stage.mode=full --stage.mock=false --stage.confirm_real=true --stage.config=rby1_resfit/configs/robot.local.yaml --resume=true \
   --robot.type=rby1 --robot.address=192.168.30.1:50051 --teleop.type=rby1_leader_arm \
-  --dataset.repo_id=local/rby1_connector_pilot --dataset.root=$HF_LEROBOT_HOME/local/rby1_connector_pilot \
+  --dataset.repo_id=local/rby1_connector_pilot --dataset.root="$pilot" \
   --dataset.push_to_hub=false \
-  --dataset.single_task="pick up the connector, hand it over to the other hand, and insert it into the port" \
+  --dataset.single_task="Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand." \
   --dataset.fps=30 --dataset.num_episodes=1 --dataset.episode_time_s=30 --dataset.reset_time_s=60 \
   --play_sounds=false 2>&1 | tee ~/rb_logs/pilot_empty_$(date +%m%d_%H%M).log
 ```
 
 **[UPC]** `cd ~/rb` — 파일럿 분석(로봇 미접속). `--port`는 포트 보정 파일(`docs/04` §2-2)이고, 빈 그리퍼 에피소드를 녹화하지 않았으면 `--empty-episodes`를 뺀다
 ```bash
-python -m rby1_resfit.tools.pilot_report --dataset-root $HF_LEROBOT_HOME/local/rby1_connector_pilot \
+python -m rby1_resfit.tools.pilot_report --dataset-root "$pilot" \
   --repo-id local/rby1_connector_pilot --frames-out ~/rb_logs/pilot_frames \
   --port ~/rb/calib/port.npz --empty-episodes 5
-ls $HF_LEROBOT_HOME/local/rby1_connector_pilot/meta/info.json
+ls "$pilot/meta/info.json"
 ```
 - 출력 끝의 `safety.yaml candidates` 블록은 `configs/safety.yaml`과 같은 키 이름이다. 승인값이 아니다(`docs/08` §4, §7). `align_start_angle`은 정렬 시작 때 손목 각도 오차 분포로, 12/18 F3 원인 분류의 기준선이다.
 - `pilot_report.json`에서 `qa_approved_ids`와 `excluded`를 먼저 확인한다. 모의·실패·미판정 시연은 시간과 영상 진단만 가능하다. 임계 후보는 검수를 통과한 실장비 시연과 Model M 1.2 URDF가 있을 때만 생성하며 장비 설정으로 자동 적용하지 않는다.
 - PNG(`~/rb_logs/pilot_frames`)는 [개발PC]로 가져와서 본다(§9).
 
-**본 수집** (12/15): 위 파일럿 명령에서 `repo_id`/`root`를 `local/rby1_connector_insertion`으로 바꾼다. 전체 80개(세션을 나누면 두 번째부터 `--resume=true`) → 정렬 전용 20개(`--stage.mode=align_only --resume=true`).
+**본 수집** (12/15): 위 파일럿 첫 명령에서 `repo_id`/`root`를 `local/rby1_connector_insertion`으로 바꾼다. 전체 80개 → 정렬 전용 20개(`--stage.mode=align_only`). 실행할 때마다 날짜가 붙은 새 세션 폴더가 생기므로 `--resume=true`는 쓰지 않아도 된다. 세션은 §6에서 합친다.
 
 ## 8. 파일럿 전용 데이터로 π0.5 학습 경로 점검
 
@@ -240,7 +266,10 @@ GPU 서버에서 §9로 받은 파일럿만 사용한다. §6과 같은 변환 �
 ```bash
 set -e
 export HF_LEROBOT_HOME="$HOME/rb_data/approved"
-raw="$HOME/rb_data/rby1_connector_pilot"
+python -m rby1_resfit.data.merge_sessions \
+  --sources "$HOME"/rb_data/rby1_connector_pilot_????????_?????? \
+  --output "$HOME/rb_data/rby1_connector_pilot_merged_$(date +%Y%m%d)"
+raw="$HOME/rb_data/rby1_connector_pilot_merged_$(date +%Y%m%d)"
 python -m rby1_resfit.data.qa_episodes --source "$raw"
 python -m third_party.lerobot_conversion.convert_v3_to_v2 \
   --source "$raw" --destination "$HF_LEROBOT_HOME/local/rby1_connector_pilot_v21"
@@ -283,11 +312,11 @@ UPC에 설치된 플러그인이 이 저장소 사본과 같은 코드인지 P0�
 
 각 대상에 새 작업 폴더를 마련하고 `rby1-openpi/` 전체를 복사한다. 학습 설정과 검수 로더, 체크포인트 ID를 대조하는 추론 서버가 함께 들어 있다. 데이터 검수와 변환에는 `rby1_resfit/`과 `third_party/lerobot_conversion/`이 필요하다. 포트 보정 및 RL 버퍼를 계산할 PC에는 `rby1-sdk/`와 `third_party/lerobot/`도 복사한다. 기존 대상에 작업한 코드가 있다면 먼저 별도로 보존한다.
 
-**UPC에서 GPU 서버로 녹화가 끝난 파일럿과 별도 기록을 전송한다.** 두 폴더를 한 쌍으로 유지한다. 본 데이터셋은 `pilot`을 `insertion`으로 바꿔 전송한다. 새 수집분을 전송할 때는 기존 원본을 보존하고 새 상위 경로를 사용한다.
+**UPC에서 GPU 서버로 녹화가 끝난 파일럿과 별도 기록을 전송한다.** 세션 폴더와 `_resfit_meta`를 한 쌍으로 유지한다. 아래 glob은 날짜가 붙은 세션 폴더와 그 별도 기록을 함께 고른다. 본 데이터셋은 `pilot`을 `insertion`으로 바꿔 전송한다. 이미 보낸 세션은 그대로 두고 새 세션만 추가된다.
 
 ```bash
 set -eu
-rsync -av "$HF_LEROBOT_HOME/local/rby1_connector_pilot" "$HF_LEROBOT_HOME/local/rby1_connector_pilot_resfit_meta" "$GPU:~/rb_data/"
+rsync -av "$HF_LEROBOT_HOME"/local/rby1_connector_pilot_????????_??????{,_resfit_meta} "$GPU:~/rb_data/"
 ```
 
 **개발 PC에서 파일럿 보고서와 정렬 영상을 확인한다.**

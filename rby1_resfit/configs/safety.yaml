@@ -43,12 +43,29 @@ residual:                  # configs/rl.yaml learner 값과 같아야 한다. �
   rotation_axes: []          # 회전 residual 축(포트 좌표 0=x, 1=y, 2=z). 빈 목록이면 꺼짐(기본)
   rotation_scale_rad: []     # 축별 회전 한계. rotation_axes를 켜면 [결정 필요]
 
-hold:                      # ADR-009, docs/08 §2-3
-  hold_time_s: null          # 명령 유지 시간. 승인 1 s. 12/16 만료 시험 후 확정
-  stop_minimum_time_s: null  # 정지 명령(측정 자세 유지) minimum_time. 기본안 0.5
-  stop_hold_time_s: null     # 정지 명령 유지 시간. 기본안 5. 대기 중에는 이 간격 안에서 다시 보낸다
+hold:                      # ADR-009, ADR-041, docs/08 §2-3
+  hold_time_s: 1.0           # 명령 유지 시간. 승인값 1 s 고정, 로더는 1.0만 허용한다. 정지는 cancel_control(ADR-036)
 
-reset:                     # 시도 사이 리셋(텔레옵) 절차. docs/09 §2
-  retreat_m: null            # 포트 -z 방향 자동 후퇴 거리. 가정 0.03
-  retreat_speed_mps: null    # 후퇴 속도. 가정 0.01
-  ready_minimum_time_s: null # ready 자세 이동 minimum_time. 공식 기본 5
+reset:                     # 시도 사이 리셋(t 키). 저속 관절공간 이동만, 스텝마다 리셋 검사(ADR-038, docs/09 §2)
+  retreat_m: null            # 포트 -z 후퇴 거리. 목표 관절은 J⁺로 한 번 계산한다. 가정 0.03
+  max_joint_speed_rad_s: null  # 리셋 관절 속도 상한. 가정 0.1
+  ready_q:                   # ready 관절 자세 [결정 필요]. 토르소·헤드는 움직이지 않는다
+    right: null
+    left: null
+  teleop_step_rad:           # 텔레옵 명령의 스텝당 관절 변화 상한 [결정 필요]. 리더 측정값끼리, 첫 명령은 팔 측정값과 비교한다.
+    right: null              # 실측 리더 노이즈와 인계 속도로 정한다. limits.step_rad보다 크게 잡아도 step_rad로 제한된다
+    left: null
+
+# 전체 작업 평가(robot_run full) 전용 [결정 필요]. pilot_report --port의 8번 항목이 수집 시연에서 계산한다
+# (박스 = EE 궤적 범위 + 여유, max_steps = 시연 길이 p95 × 1.2). 비어 있으면 실로봇 full을 거부한다
+full_task:
+  left_min_m: null           # 손 B EE, 포트 좌표 [x, y, z] (limits.left_*와 같은 좌표)
+  left_max_m: null
+  right_min_m: null          # 손 A EE, 로봇 base 좌표
+  right_max_m: null
+  max_steps: null
+
+stages:                    # 단계 통과 기준(ADR-039, ADR-041, docs/11). CLI로 바꿀 수 없다. 실로봇 최소값 dry 30 s, 10, 10
+  dry_seconds: 30            # dry 관측 시간
+  base_only_attempts: 10     # base_only 유효 시도
+  zero_attempts: 10          # zero 유효 시도

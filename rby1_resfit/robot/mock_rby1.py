@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,6 +27,7 @@ class _MockCamera:
         self.cfg = cfg
         self.is_connected = False
         self._n = 0
+        self.latest_timestamp: float | None = None  # perf_counter capture time, as LeRobot cameras keep
 
     def connect(self, warmup: bool = True) -> None:
         self.is_connected = True
@@ -35,6 +37,7 @@ class _MockCamera:
         img = np.zeros((self.cfg.height, self.cfg.width, 3), dtype=np.uint8)
         img[..., 0] = self._n % 256
         img[: 8 + self._n % 32, :, 1] = 255
+        self.latest_timestamp = time.perf_counter()
         return img
 
     read = async_read
@@ -151,16 +154,14 @@ class MockTeleop(Teleoperator):
 
 
 class MockHoldRby1(HoldRby1, MockRecordingRby1):
-    """HoldRby1 without a robot: commands set the mock joints, stops are recorded.
+    """HoldRby1 without a robot: commands set the mock joints, stops are counted.
 
-    `holds` lists every stop target so tests can see the software stop. Torque
-    noise comes from MockRecordingRby1 (about 2 Nm, current = torque / 0.1).
+    Torque noise comes from MockRecordingRby1 (about 2 Nm, current = torque / 0.1).
     """
 
     def __init__(self, config: Any, **timing: float) -> None:
         super().__init__(config, **timing)
-        self.holds: list[np.ndarray] = []
-        self.ready_moves = 0
+        self.cancels = 0
         self.ramp_restarts = 0
 
     def set_pose(self, right=None, left=None, grippers=None) -> None:
@@ -170,24 +171,8 @@ class MockHoldRby1(HoldRby1, MockRecordingRby1):
         if grippers is not None:
             self._mock_cmd.update(right_gripper_0=float(grippers[0]), left_gripper_0=float(grippers[1]))
 
-    def _arms(self) -> np.ndarray:
-        return np.r_[
-            [self._mock_cmd.get(f"right_arm_{i}", READY_RIGHT[i]) for i in range(7)],
-            [self._mock_cmd.get(f"left_arm_{i}", READY_LEFT[i]) for i in range(7)],
-        ]
-
-    def hold_here(self) -> np.ndarray:
-        return self.hold_target(self._arms())
-
-    def hold_target(self, arms: np.ndarray) -> np.ndarray:
-        arms = np.asarray(arms, dtype=float)
-        self.set_pose(arms[:7], arms[7:])
-        self.holds.append(arms.copy())
-        return arms
-
-    def move_to_ready_pose(self, minimum_time: float = 5.0, **_: Any) -> None:
-        self.set_pose(READY_RIGHT, READY_LEFT)
-        self.ready_moves += 1
+    def cancel(self) -> None:
+        self.cancels += 1
 
     def restart_ramp(self) -> None:
         self.ramp_restarts += 1
@@ -211,3 +196,23 @@ class MockLeader:
 
     def get_action(self) -> dict[str, float]:
         return dict(self.action)
+
+
+def mock_robot(hold_time: float = 1.0, grippers=(1.0, 0.0)) -> MockHoldRby1:
+    """Connected MockHoldRby1 at the plugin ready pose with the robot.yaml camera layout."""
+    import yaml
+
+    from .hold_rby1 import rby1_config
+
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs/robot.yaml").read_text())
+    robot = MockHoldRby1(rby1_config(cfg, mock=True), hold_time=hold_time)
+    robot.connect()
+    robot.set_pose(grippers=grippers)
+    return robot
+
+
+def mock_leader(grippers=(1.0, 0.0)) -> MockLeader:
+    action = {f"right_arm_{i}": float(v) for i, v in enumerate(READY_RIGHT)}
+    action.update({f"left_arm_{i}": float(v) for i, v in enumerate(READY_LEFT)})
+    action.update(right_gripper_0=float(grippers[0]), left_gripper_0=float(grippers[1]))
+    return MockLeader(action)

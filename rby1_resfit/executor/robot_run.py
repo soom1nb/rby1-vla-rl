@@ -1,43 +1,58 @@
-"""[UPC] Real-robot executor: dry -> base_only -> zero -> train, then eval and ab (docs/09).
+"""[UPC] Real-robot executor: mock -> dry -> base_only -> zero -> train, eval, ab, full (docs/09).
 
-    python -m rby1_resfit.executor.robot_run <stage> --run DIR --calibration port.npz --checkpoint-id ID ...
+    python -m rby1_resfit.executor.robot_run <stage> --run DIR --calibration port.npz --checkpoint-id ID --init init.pt ...
 
 Stages and what each one needs before it runs:
-    dry        nothing. Connects and reads; never sends a command.
-    base_only  dry passed. π0.5 alone (residual 0, no RL checkpoint).
-    zero       base_only passed. Untrained actor (init.pt, update 0): a_exec must equal a_base.
+    mock       nothing. Every sending stage once with in-process stand-ins (robot, leader arm, π0.5, learner).
+    dry        mock passed with this code. Connects with --real and reads; never sends a command.
+    base_only  dry passed. π0.5 alone (residual 0).
+    zero       base_only passed. The untrained actor of init.pt: every a_exec must equal a_base.
     train      zero passed. Repeated attempts with the learner's newest actor snapshot.
-    eval, ab   zero passed. Deterministic actor; ab runs an ab_assign plan blind.
-"Passed" means a record in the stage log with the same safety.yaml values,
-port calibration, π0.5 checkpoint and mock flag. Changing any of them starts
-again at dry, and mock records never unlock real stages.
+    eval, ab   zero passed. Deterministic actor; ab runs an ab_assign plan blind and writes its scores.csv.
+    full       zero passed. The whole task with the regrasp gate (ADR-035), π0.5 alone or with --checkpoint.
+"Passed" means a completed record in runs/stage_log.jsonl with the same code (git commit and
+local changes), safety.yaml values, port calibration, π0.5 checkpoint and init.pt, whose evidence
+files still match their sha256 and meet the safety.yaml `stages` thresholds (ADR-039). Starting
+mock, dry, base_only or zero again revokes the passes after it. A mock pass is keyed by code only.
 
-Every stage that connects to the robot is run by the user (ADR-024). Command
-stages need --real, robot.yaml executor.allow_real: true and an approved
-safety.yaml (docs/08 §0). --mock replaces robot, leader arm, π0.5 and the
-learner with in-process stand-ins; `mock-setup` writes the files it needs.
+Every stage that connects to the robot is run by the user (ADR-024) and needs --real, robot.yaml
+executor.allow_real: true and an approved safety.yaml (docs/08 §0). --mock runs one stage with
+stand-ins and never reads or writes the stage log; `mock-setup` writes the files it needs.
+
+Every attempt records front and left video. train, eval and ab take a start catalogue from
+tools.sample_starts (--catalogue with four --start-tolerance values): the reference is shown
+before the reset and a start outside the tolerance is refused before the first command.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
+import hashlib
 import json
+import os
+import shutil
+import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 import yaml
 
-from ..safety.checks import Rejected, SystemFault, check
+from ..rl.train import digest
+from ..safety.checks import TORQUE_CURRENT, Rejected, SystemFault, check
 from ..safety.config import DEFAULT as SAFETY
-from ..safety.config import Incomplete, load_safety
+from ..safety.config import Incomplete, load_safety, mock_values
+from ..tools.deploy_stamp import stamped_version
+from ..tools.episode_logger import EpisodeVideo
+from ..tools.sample_starts import StartCheck
+from ..tools.sample_starts import load as load_catalogue
+from .episode_runner import ZERO_CHECK, SafetyStop
 from .kinematics import ModelM, Port
 from .operator import HELP, Operator
-from .pi05_client import ChunkPolicy, Pi05, wrist
+from .pi05_client import ChunkPolicy, Pi05
 from .rby1_env import Rby1Env
 from .session import load_policy, run_attempt
 from .stage_detector import StageDetector
@@ -45,21 +60,78 @@ from .stage_detector import StageDetector
 REPO = Path(__file__).resolve().parents[2]
 ROBOT_CONFIG = REPO / "rby1_resfit/configs/robot.yaml"
 STAGE_LOG = REPO / "runs/stage_log.jsonl"
-REQUIRES = {"dry": None, "base_only": "dry", "zero": "base_only", "train": "zero", "eval": "zero", "ab": "zero"}
-SENDS = ("base_only", "zero", "train", "eval", "ab")
-DEFAULT_ATTEMPTS = {"base_only": 10, "zero": 10, "eval": 10}  # zero: docs/11 12/18, 10 episodes
-ZERO_TOLERANCE = 1e-6
+CHAIN = ("mock", "dry", "base_only", "zero")
+REQUIRES = {"mock": None, "dry": "mock", "base_only": "dry", "zero": "base_only",
+            "train": "zero", "eval": "zero", "ab": "zero", "full": "zero"}
+SENDS = ("base_only", "zero", "train", "eval", "ab", "full")
 MOCK_PROMPT = "mock left insertion"
 # Dry reasons that do not depend on where the arm happens to be. Dry cannot
 # reach an alignment pose (connecting homes the gripper), so workspace, step
 # and speed rejections of π0.5 proposals are reported but do not fail it.
-DRY_BLOCKING = ("torque/current",)
-# Columns of ab_assign scores.csv, so rows can be pasted there.
-AB_COLUMNS = ("trial", "pair", "start_id", "reset_seed", "order", "label", "result", "failure_code", "steps",
-              "safety_events", "front_video", "left_video", "note")
+DRY_BLOCKING = (TORQUE_CURRENT,)
+
+
+CODE_PATHS = ("rby1_resfit", "rby1-lerobot", "third_party/lerobot/src", ":!rby1_resfit/configs/*.yaml")
+
+
+def code_version() -> str:
+    """HEAD commit, plus a hash of uncommitted changes (untracked contents included) in the code we run.
+
+    Configs are not code: safety.yaml and robot.yaml have their own digests in the stage key.
+    Without a .git folder, the deployed stamp (tools/deploy_stamp.py, ADR-045). 'unknown' if neither.
+    """
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout
+
+    if not (REPO / ".git").exists():
+        return stamped_version(REPO)
+    try:
+        head = git("rev-parse", "HEAD").strip()
+        changes = git("status", "--porcelain", "--untracked-files=all", "--", *CODE_PATHS)
+        changes += git("diff", "HEAD", "--", *CODE_PATHS)
+        for name in filter(None, git("ls-files", "-z", "--others", "--exclude-standard", "--", *CODE_PATHS).split("\0")):
+            changes += name + hashlib.sha256((REPO / name).read_bytes()).hexdigest()
+    except (OSError, subprocess.CalledProcessError):
+        return stamped_version(REPO)
+    return head if not changes else f"{head}+{hashlib.sha256(changes.encode()).hexdigest()[:12]}"
+
+
+def stage_key(safety, port: Port, checkpoint_id: str, init: Path | None, mock: bool, config: Path | None = None) -> dict:
+    return {"code": code_version(), "safety": safety.digest, "calibration": port.id, "pi05": checkpoint_id,
+            "init": None if init is None else digest(init), "mock": mock,
+            "config": None if config is None else digest(config)}
+
+
+def healthy(stage: str, records: list[dict], safety) -> bool:
+    """Pass criteria of the chain stages. Thresholds come only from safety.yaml (ADR-039)."""
+    if stage == "mock":
+        return bool(records) and all(r.get("passed") is True for r in records)
+    if stage == "dry":
+        if len(records) != 1:
+            return False
+        r = records[0]
+        return bool(
+            r["frames"] >= round(safety.stages.dry_seconds * 30)
+            and not r["blocking_events"]
+            and r["stop_key_checked"]
+            and r.get("watchdog_stop") is not False
+            and r["age_p99_s"] is not None
+            and r["age_p99_s"] < safety.limits.max_age
+            and r["pause_max_s"] < safety.limits.max_pause
+        )
+    need = safety.stages.base_only_attempts if stage == "base_only" else safety.stages.zero_attempts
+    valid = [r for r in records if r["result"] in ("0", "1")]
+    return (
+        len(valid) >= need
+        and not any(r.get("failure_code") == "F8" or r.get("system_fault") or r.get("zero_check") for r in records)
+        and (stage != "zero" or all(r.get("max_residual_q") == 0.0 for r in valid))
+    )
 
 
 class StageLog:
+    """Append-only, fsynced. The chain is re-derived from the evidence files at every check."""
+
     def __init__(self, path: Path):
         self.path = Path(path)
 
@@ -68,16 +140,45 @@ class StageLog:
             return []
         return [json.loads(line) for line in self.path.read_text().splitlines() if line.strip()]
 
-    def passed(self, stage: str, key: dict) -> bool:
-        return any(e["stage"] == stage and e["passed"] is True and e["key"] == key for e in self.entries())
+    @staticmethod
+    def proven(entry: dict, safety) -> bool:
+        evidence = entry.get("evidence") or {}
+        files = evidence.get("files") or {}
+        if not files or evidence.get("records") not in files:
+            return False
+        for name, sha in files.items():
+            path = Path(name)
+            if not path.is_file() or digest(path) != sha:
+                return False
+        try:
+            records = [json.loads(line) for line in Path(evidence["records"]).read_text().splitlines() if line.strip()]
+            return healthy(entry["stage"], records, safety)
+        except (KeyError, TypeError, ValueError):  # malformed evidence never counts
+            return False
 
-    def require(self, stage: str, key: dict) -> None:
+    def passes(self, key: dict, safety) -> list[str]:
+        passed: list[str] = []
+        for e in self.entries():
+            stage = e["stage"]
+            if stage not in CHAIN:
+                continue
+            if not (e["key"].get("code") == key["code"] if stage == "mock" else e["key"] == key):
+                continue
+            n = CHAIN.index(stage)
+            del passed[n:]
+            if e["passed"] is True and len(passed) == n and self.proven(e, safety):
+                passed.append(stage)
+        return passed
+
+    def require(self, stage: str, key: dict, safety) -> None:
+        if key["code"] == "unknown":
+            raise SystemExit("[run] 코드 버전을 알 수 없다(git도 deploy_stamp.json도 없다). 단계 기록을 남길 수 없다")
         need = REQUIRES[stage]
-        if need and not self.passed(need, key):
+        if need and need not in self.passes(key, safety):
             raise SystemExit(
-                f"[run] {stage} 거부: 같은 설정의 {need} 통과 기록이 없다 "
-                f"(safety {key['safety'][:12]}, 보정 {key['calibration'][:12]}, π0.5 {key['pi05']}, mock {key['mock']}). "
-                "순서: dry → base_only → zero → train/eval/ab"
+                f"[run] {stage} 거부: 같은 설정의 {need} 통과 기록(증거 파일 포함)이 없다 "
+                f"(code {key['code'][:12]}, safety {key['safety'][:12]}, 보정 {key['calibration'][:12]}, "
+                f"π0.5 {key['pi05']}, init {str(key['init'])[:12]}). 순서: mock → dry → base_only → zero → train/eval/ab/full"
             )
 
     def record(self, stage: str, key: dict, passed, **details) -> dict:
@@ -85,6 +186,8 @@ class StageLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a") as log:
             log.write(json.dumps(entry, ensure_ascii=False, allow_nan=False) + "\n")
+            log.flush()
+            os.fsync(log.fileno())
         return entry
 
 
@@ -95,7 +198,11 @@ class Spec:
     folder: Path
     name: str
     label: str = ""
+    full_task: bool = False
+    zero: bool = False
     extra: dict = field(default_factory=dict)
+    start: dict | None = None  # start catalogue reference checked before the first command
+    video_root: Path | None = None  # video paths are relative to it (default: the run folder)
 
 
 @dataclass
@@ -109,8 +216,10 @@ class Context:
     prompt: str
     run: Path
     key: dict
-    log: StageLog
+    log: StageLog | None
     mock: bool
+    stage: str = ""
+    init: Path | None = None
     tick: Callable[[float], None] = time.sleep
     notify: Callable[[str], None] = lambda name: None
     teleop: object = None
@@ -123,9 +232,14 @@ class Context:
     count: int = 0
     last_end: float | None = None
     ready_at: float | None = None
+    records: Path | None = None
+    starts: dict | None = None  # catalogue references by id
+    tolerance: list | None = None
+    catalogue: str | None = None  # sha256 of the catalogue file
+    blind: bool = False  # ab: console messages never show error text (it could name the policy)
 
     def wait(self, seconds: float = 0.05) -> None:
-        self.env.keep_holding()
+        self.env.beat()
         self.tick(seconds)
 
     def phase(self, name: str, message: str = "") -> None:
@@ -133,27 +247,68 @@ class Context:
             self.say(message)
         self.notify(name)
 
+    def write(self, record: dict) -> None:
+        line = json.dumps({"time": time.time(), **record}, ensure_ascii=False, allow_nan=False) + "\n"
+        for path in (self.run / "cycle_log.jsonl", self.records):
+            if path is not None:
+                with path.open("a") as log:
+                    log.write(line)
+                    log.flush()
+                    os.fsync(log.fileno())
+
 
 # ----- operator flow -------------------------------------------------------------
+
+
+def _halt(ctx: Context) -> str | None:
+    """Stop the arm. A failed cancel is reported, never raised: the session and its log go on (R-02)."""
+    try:
+        ctx.env.stop()
+    except Exception as exc:  # noqa: BLE001 - the 1 s command hold still stops the arm
+        ctx.say(f"[run] 정지 명령 실패: {type(exc).__name__}: {exc}. 명령 유지 시간(1 s)이 지나면 팔이 멈춘다. 확인한다")
+        return f"stop failed: {type(exc).__name__}: {exc}"
+    return None
+
+
+def _disarm(ctx: Context) -> str | None:
+    """Close the watchdog. A failed or unconfirmed watchdog stop is reported, never raised."""
+    try:
+        ctx.env.disarm()
+    except Exception as exc:  # noqa: BLE001
+        ctx.say(f"[run] watchdog 종료 실패: {type(exc).__name__}: {exc}")
+        return f"watchdog: {type(exc).__name__}: {exc}"
+    return None
 
 
 def reset(ctx: Context) -> str:
     """t: retreat along port -z, ready pose, leader sync and teleop. Returns start, stop or quit."""
     ctx.operator.begin()  # a stop from the last attempt must not block this reset
     s = ctx.safety
-    ctx.say("[run] 리셋 1/3: 포트 -z 방향 후퇴")
-    reason = ctx.env.retreat(ctx.model, ctx.port, s.limits, s.reset.retreat, s.reset.retreat_speed)
-    if reason:
-        ctx.say(f"[run] 후퇴 중단: {reason}. 상태를 확인한 뒤 t로 다시 시도한다. 풀리지 않으면 q 후 수동 조치")
-        return "stop"
-    ctx.say("[run] 리셋 2/3: ready 자세")
-    ctx.env.ready(s.reset.ready_minimum_time)
-    ctx.say("[run] 리셋 3/3: 리더암을 같은 자세로 맞춘 뒤 텔레옵")
-    return ctx.env.teleop_until_start(ctx.teleop, s.limits)
+    result = "stop"
+    try:
+        ctx.env.arm()
+        ctx.say("[run] 리셋 1/3: 포트 -z 방향 후퇴(관절공간 저속)")
+        reason = ctx.env.retreat(ctx.model, ctx.port, s.limits, s.reset.retreat, s.reset.max_joint_speed)
+        if not reason:
+            ctx.say("[run] 리셋 2/3: ready 자세(safety.yaml reset.ready_q, 관절공간 저속)")
+            reason = ctx.env.ready(ctx.model, s.limits, s.reset.ready_q, s.reset.max_joint_speed)
+        if reason:
+            ctx.say(f"[run] 리셋 중단: {reason}. 상태를 확인한 뒤 t로 다시 시도한다. 풀리지 않으면 q 후 수동 조치")
+        else:
+            ctx.say("[run] 리셋 3/3: 리더암을 같은 자세로 맞춘 뒤 텔레옵")
+            result = ctx.env.teleop_until_start(ctx.teleop, ctx.model, s.limits, step=s.reset.teleop_step)
+    except Exception as exc:  # noqa: BLE001 - ADR-040: stop, report, wait for the operator
+        kind = "시스템 오류" if isinstance(exc, SystemFault) else "예상하지 못한 오류"
+        done = "정지했다" if _halt(ctx) is None else "정지 명령이 실패했다. 팔이 멈췄는지 직접 확인한다"
+        ctx.say(f"[run] 리셋 중 {kind}: {type(exc).__name__}: {exc}. {done}. t로 다시 시도한다")
+    finally:
+        if _disarm(ctx) is not None:
+            result = "stop"
+    return result
 
 
 def wait_start(ctx: Context) -> bool:
-    """Hold until r. t runs the reset. False on q."""
+    """Wait until r. t runs the reset. False on q."""
     ctx.phase("idle", "[run] t=리셋  r=시작  q=종료  h=도움말")
     while True:
         if ctx.operator.quit:
@@ -167,7 +322,6 @@ def wait_start(ctx: Context) -> bool:
             ctx.phase("idle", "[run] t=리셋  r=시작  q=종료")
             continue
         if ctx.operator.take("start"):
-            ctx.env.hold_now()
             return True
         ctx.wait(0.05)
 
@@ -213,49 +367,108 @@ def confirm(ctx: Context, ep):
 
 
 def attempt(ctx: Context, spec: Spec):
-    """One attempt: run, confirm, save, and one cycle_log.jsonl line."""
+    """One attempt: run, confirm, save, and one cycle_log.jsonl line.
+
+    Q6: a system fault or any unexpected error stops the arm and marks the attempt
+    invalid (x); the session waits for the operator. A limit after the first
+    command is F8 inside collect (saved, reward 0).
+    """
     ctx.operator.begin()
     ctx.count += 1
     started = ctx.clock()
-    record = {"name": spec.name, "mode": spec.mode, "label": spec.label, "seed": [ctx.seed, ctx.count], **spec.extra}
+    record = {"stage": ctx.stage, "name": spec.name, "mode": spec.mode, "label": spec.label,
+              "full_task": spec.full_task, "mock": ctx.mock, "seed": [ctx.seed, ctx.count],
+              "code": ctx.key.get("code"), "safety": ctx.safety.digest, **spec.extra}
+    if spec.checkpoint is not None:
+        record.setdefault("actor_sha256", digest(spec.checkpoint))
     if ctx.last_end is not None and ctx.ready_at is not None:
         record["reset_s"] = round(ctx.ready_at - ctx.last_end, 3)
     if ctx.ready_at is not None:
         record["wait_s"] = round(started - ctx.ready_at, 3)
+    check = None
+    if spec.start is not None:
+        check = StartCheck(spec.start, ctx.tolerance, ctx.model)
+        record.update(start_id=spec.start["id"], reset_seed=spec.start["seed"], start_errors=check.errors)
+    root = spec.video_root or ctx.run
+    folder = root / "video" / "_".join((*spec.folder.relative_to(ctx.run).parts, spec.name, str(time.time_ns())))
+    folder.mkdir(parents=True)
+    video = EpisodeVideo(folder)
     ctx.phase("attempt")
-    ep = None
+    ep, notes = None, {}
+    halted = None
+    limits, max_steps = ctx.safety.limits, ctx.safety.max_steps
+    if spec.full_task and ctx.safety.full_task is not None:  # the whole task's own envelope and step cap
+        limits, max_steps = ctx.safety.full_task.apply(limits), ctx.safety.full_task.max_steps
     try:
-        ep = run_attempt(
-            ctx.env,
-            ctx.model,
-            ctx.port,
-            ctx.safety.limits,
-            ctx.infer,
-            ctx.prompt,
-            checkpoint=spec.checkpoint,
-            output=None,
-            seed=[ctx.seed, ctx.count],
-            mode=spec.mode,
-            real=not ctx.mock,
-            device=ctx.device,
-            max_steps=ctx.safety.max_steps,
-            rule=ctx.safety.rule,
-            episode_id=spec.name,
-        )
+        ctx.env.arm()
+        try:
+            with video:
+                ep = run_attempt(
+                    ctx.env,
+                    ctx.model,
+                    ctx.port,
+                    limits,
+                    ctx.infer,
+                    ctx.prompt,
+                    checkpoint=spec.checkpoint,
+                    output=None,
+                    seed=[ctx.seed, ctx.count],
+                    mode=spec.mode,
+                    real=not ctx.mock,
+                    device=ctx.device,
+                    max_steps=max_steps,
+                    rule=ctx.safety.rule,
+                    episode_id=spec.name,
+                    full_task=spec.full_task,
+                    zero_required=spec.zero,
+                    notes=notes,
+                    start_check=check,
+                    video=video,
+                )
+        finally:
+            halted = "; ".join(e for e in (_halt(ctx), _disarm(ctx)) if e) or None  # both always run
         record["result"] = "x" if ep is None else ""
         if ep is None:
             record["reason"] = "operator x/q"
     except SystemFault as exc:
+        _halt(ctx)
+        ep = None
         record.update(result="x", reason=f"system: {exc}", system_fault=True)
+        if str(exc) == ZERO_CHECK:
+            record["zero_check"] = True
+    except SafetyStop as exc:  # a stop right after the first command: F8, nothing to learn from
+        _halt(ctx)
+        ep = None
+        record.update(result="0", failure_code="F8", f8_reason=str(exc), steps=1, transitions=0)
     except (TimeoutError, ConnectionError) as exc:  # π0.5 request
-        ctx.env.stop()
+        _halt(ctx)
+        ep = None
         record.update(result="x", reason=f"system: {exc}", system_fault=True)
-    except Rejected as exc:
+    except Rejected as exc:  # collect raises it only before the first command
         record.update(result="not_started", reason=str(exc))
-        ctx.say(f"[run] 시작하지 않음: {exc}. 리셋 후 다시 r")
+        if str(exc) == ZERO_CHECK:
+            record["zero_check"] = True
+        ctx.say(f"[run] 시작하지 않음: {'사유는 실행 기록에' if ctx.blind else exc}. 리셋 후 다시 r")
+    except Exception as exc:  # noqa: BLE001 - Q6: stop, invalid, keep the session
+        _halt(ctx)
+        ep = None
+        record.update(result="x", reason=f"error: {type(exc).__name__}: {exc}", system_fault=True)
+    if halted and record.get("result") not in ("x", "not_started"):
+        ep = None  # the stop or its watchdog could not be confirmed: the robot state is unknown
+        for key in ("failure_code", "f8_reason"):
+            record.pop(key, None)
+        record.update(result="x", reason=halted, system_fault=True)
+    elif halted:
+        record["stop_error"] = halted
+    record.update({k: v for k, v in notes.items() if v is not None})
     record["attempt_s"] = round(ctx.clock() - started, 3)
+    if video.index and video.error is None and not video.worker.is_alive():
+        record.update(video.evidence(root), video_frames=len(video.index))
+    elif not video.index:
+        shutil.rmtree(folder)
     if record.get("system_fault"):
-        ctx.say(f"[run] 시스템 오류로 무효(x): {record['reason']}")
+        reason = "사유는 실행 기록에" if ctx.blind else record["reason"]
+        ctx.say(f"[run] 무효(x)로 기록하고 정지했다: {reason}. 확인한 뒤 t 또는 r")
     if ep is not None:
         ep = confirm(ctx, ep)
         if ep is None:
@@ -268,7 +481,8 @@ def attempt(ctx: Context, spec: Spec):
                 result="1" if ep.reward[-1] else "0",
                 failure_code=ep.failure_code,
                 steps=len(ep),
-                file=str(path),
+                file=str(path.resolve()),
+                sha256=digest(path),
                 max_residual_q=float(np.max(np.abs(ep.action[:, 7:14] - ep.base[:-1, 7:14]))),
                 start_pose_error=np.round(ep.pose_error[0], 6).tolist(),
                 final_pose_error=np.round(ep.pose_error[-1], 6).tolist(),
@@ -276,15 +490,30 @@ def attempt(ctx: Context, spec: Spec):
     ctx.last_end = ctx.clock()
     if record["result"] in ("0", "1", "x"):
         ctx.say(f"[run] {spec.label or spec.name}: {record['result']} {record.get('failure_code', '')}".rstrip())
-    with (ctx.run / "cycle_log.jsonl").open("a") as log:
-        log.write(json.dumps({"time": time.time(), **record}, ensure_ascii=False, allow_nan=False) + "\n")
+    ctx.write(record)
     return record, ep
 
 
-def series(ctx: Context, make_spec, attempts: int | None, after=None) -> list[dict]:
+def next_start(ctx: Context, folder: Path) -> dict | None:
+    """Catalogue references in turn; a refused start keeps its reference."""
+    if not ctx.starts:
+        return None
+    refs = list(ctx.starts.values())
+    return refs[_count(folder) % len(refs)]
+
+
+def show_start(ctx: Context, ref: dict | None) -> None:
+    if ref is not None:
+        ctx.say(f"[run] 시작 자세 {ref['id']}: 시연 에피소드 {ref['episode']} 프레임 {ref['frame']}. "
+                f"지그·보드·커넥터 위치와 파지 방향을 이 프레임에 맞춘 뒤 r")
+
+
+def series(ctx: Context, make_spec, attempts: int | None, after=None, before=None) -> list[dict]:
     """Attempts until `attempts` valid (0/1) results, q, or make_spec returns None."""
     records, valid = [], 0
     while attempts is None or valid < attempts:
+        if before is not None:
+            before()
         if not wait_start(ctx):
             break
         ctx.ready_at = ctx.clock()
@@ -312,12 +541,9 @@ def summarize(records: list[dict]) -> dict:
         "invalid": sum(r["result"] == "x" for r in records),
         "system_faults": sum(bool(r.get("system_fault")) for r in records),
         "not_started": sum(r["result"] == "not_started" for r in records),
+        "zero_check": sum(bool(r.get("zero_check")) for r in records),
         "max_residual_q": max((r["max_residual_q"] for r in valid), default=None),
     }
-
-
-def healthy(details: dict, attempts: int) -> bool:
-    return details["valid"] >= attempts and details["f8"] == 0 and details["system_faults"] == 0
 
 
 def _count(folder: Path) -> int:
@@ -327,196 +553,225 @@ def _count(folder: Path) -> int:
 # ----- stages --------------------------------------------------------------------
 
 
-def run_dry(ctx: Context, seconds: float, checkpoint: Path | None = None) -> tuple[bool, dict]:
-    """Read only: observe at 30 Hz, request chunks, check every proposal. Nothing is sent."""
-    actor = None
-    if checkpoint is not None:
-        actor, _ = check_actor(ctx, checkpoint)
+def _watchdog_stop(ctx: Context) -> bool:
+    """dry, after s: the watchdog must confirm its stop and exit cleanly. Then a new one is armed."""
+    dog = ctx.env.watchdog
+    deadline = ctx.clock() + 1.0
+    while dog.status.value == 1 and ctx.clock() < deadline:
+        ctx.tick(0.01)
+    confirmed = dog.status.value == 2
+    error = _disarm(ctx)
+    ctx.env.arm(check_only=True)
+    return confirmed and error is None
+
+
+def run_dry(ctx: Context) -> dict:
+    """Read only: observe at 30 Hz for stages.dry_seconds, request chunks, check every proposal.
+
+    A real dry also runs the watchdog (F2-13): s must reach it and its stop must be confirmed.
+    """
     limits = ctx.safety.limits
     policy = ChunkPolicy(ctx.infer, ctx.prompt)
     gate = StageDetector(ctx.safety.rule)
-    events, ages, pauses = Counter(), [], []
+    events, ages, pauses, stops = Counter(), [], [], []
     active, stop_checked = 0, False
+    seconds = ctx.safety.stages.dry_seconds
     frames = round(seconds * 30)
-    ctx.say(f"[dry] {seconds:.0f} s 동안 관측만 한다. 명령은 보내지 않는다. 중간에 s를 한 번 눌러 정지 키 경로를 확인한다")
+    ctx.say(f"[dry] {seconds:g} s 동안 관측만 한다. 명령은 보내지 않는다. 중간에 s를 한 번 눌러 정지 키 경로를 확인한다")
     ctx.phase("dry")
-    for _ in range(frames):
-        if ctx.operator.quit:
-            break
-        if ctx.operator.stopped:
-            stop_checked = True
-            ctx.say("[dry] s 입력 확인")
-            ctx.operator.begin()
-        try:
-            obs = ctx.env.observe()
-            base = policy.action(obs.state, obs.images)
-            pauses.append(policy.latency)
-            if ctx.clock() - obs.timestamp >= limits.max_age:
-                obs = ctx.env.observe()  # the executor re-reads after a chunk request too
-            active += gate.update(obs.state, ctx.port.error(ctx.model.fk(obs.q))[:3])
-            proposal = base
-            if actor is not None:
-                features = ctx.model.features(obs.q, base, ctx.port, actor.config.rotation_axes)
-                proposal, _ = actor.act(obs.state, base, wrist(obs.images), *features, mode="eval")
-            age = ctx.clock() - obs.timestamp
-            ages.append(age)
-            check(ctx.model, ctx.port, obs, obs.state, proposal, limits, age=age, pause=policy.latency)
-        except SystemFault as exc:
-            events[f"system: {exc}"] += 1
-        except (TimeoutError, ConnectionError) as exc:
-            events[f"system: {exc}"] += 1
-            policy.reset()
-        except Rejected as exc:
-            events[str(exc)] += 1
-        ctx.env.pace()
+    ctx.env.arm(check_only=True)  # mock has no watchdog
+    armed = ctx.env.watchdog is not None
+    try:
+        for _ in range(frames):
+            if ctx.operator.quit:
+                break
+            if ctx.operator.stopped:
+                stop_checked = True
+                ctx.say("[dry] s 입력 확인")
+                ctx.operator.begin()  # before re-arming: an s during the re-arm reaches the new watchdog
+                if armed:
+                    try:
+                        stops.append(_watchdog_stop(ctx))
+                    except Exception as exc:  # noqa: BLE001 - no watchdog again: dry fails and stops here
+                        stops.append(False)
+                        events[f"system: {type(exc).__name__}: {exc}"] += 1
+                        break
+            try:
+                if ctx.env.watchdog is not None:
+                    try:
+                        ctx.env.watchdog.require()
+                    except SystemFault:
+                        raise
+                    except Rejected as exc:
+                        if not ctx.operator.stopped:  # no s: the watchdog saw a joint load over the limit
+                            raise SystemFault(f"watchdog stop without s: {exc}") from exc
+                        raise
+                obs = ctx.env.observe()
+                base = policy.action(obs.state, obs.images)
+                pauses.append(policy.latency)
+                if ctx.clock() - obs.timestamp >= limits.max_age:
+                    obs = ctx.env.observe()  # the executor re-reads after a chunk request too
+                active += gate.update(obs.state, ctx.port.error(ctx.model.fk(obs.q))[:3])
+                age = ctx.clock() - obs.timestamp
+                ages.append(age)
+                check(ctx.model, ctx.port, obs, obs.state, base, limits, age=age, pause=policy.latency)
+            except SystemFault as exc:
+                events[f"system: {exc}"] += 1
+            except (TimeoutError, ConnectionError) as exc:
+                events[f"system: {exc}"] += 1
+                policy.reset()
+            except Rejected as exc:
+                events[str(exc)] += 1
+            ctx.env.pace()
+    finally:
+        error = _disarm(ctx)
+        if error:
+            events[f"system: {error}"] += 1
     observed = len(ages)
-    blocking = {k: v for k, v in events.items() if k.startswith("system") or k in DRY_BLOCKING}
-    result = {
+    return {
         "frames": observed,
         "events": dict(events),
-        "blocking_events": blocking,
+        "blocking_events": {k: v for k, v in events.items() if k.startswith("system") or k in DRY_BLOCKING},
         "age_p99_s": float(np.percentile(ages, 99)) if ages else None,
         "pause_max_s": max(pauses, default=None),
         "gate_active_fraction": active / observed if observed else 0.0,
         "stop_key_checked": stop_checked,
-        "with_actor": checkpoint is not None,
+        "watchdog_stop": (all(stops) and bool(stops)) if armed else None,
     }
-    passed = bool(
-        observed >= frames
-        and not blocking
-        and stop_checked
-        and result["age_p99_s"] < limits.max_age
-        and result["pause_max_s"] < limits.max_pause
-    )
-    return passed, result
 
 
 def check_actor(ctx: Context, path: Path, *, zero: bool = False):
-    agent, data = load_policy(path, ctx.device)
-    ctx.safety.check_learner(agent.config)
+    return _check_actor(path, ctx.safety, ctx.port, ctx.mock, ctx.key["pi05"], ctx.device, zero=zero)
+
+
+def _check_actor(path: Path, safety, port, mock: bool, pi05_id: str, device: str, *, zero: bool = False):
+    agent, data = load_policy(path, device)
+    safety.check_learner(agent.config)
     pi05, calibration = data["setup"]
-    if calibration != ctx.port.id or bool(data["synthetic"]) != ctx.mock or pi05 != ctx.key["pi05"]:
+    if calibration != port.id or bool(data["synthetic"]) != mock or pi05 != pi05_id:
         raise SystemExit(f"[run] {path.name}: 보정, π0.5 체크포인트 또는 mock 여부가 이 실행과 다르다")
-    if zero and agent.updates != 0:
-        raise SystemExit("[run] zero 단계는 학습 전 actor(init.pt, update 0)만 쓴다")
+    if data.get("alignment_rule") != asdict(safety.rule):
+        raise SystemExit(f"[run] {path.name}: 시연 경계 규칙(manifest alignment_rule)이 safety.yaml gate와 다르다")
+    if zero:
+        import torch
+
+        if agent.updates != 0 or any(torch.count_nonzero(v) for v in agent.actor[-1].parameters()):
+            raise SystemExit("[run] zero 단계는 학습 전 actor(init.pt, update 0, 출력층 0)만 쓴다")
     return agent, data
 
 
-def next_snapshot(ctx: Context, online: Path):
-    """Newest actor snapshot at most one episode behind (12/14 decision). None on q."""
-    done = _count(online)
-    waiting = False
-    while True:
-        ctx.exchange.sync(online, "online")  # retries a failed push; rsync skips files already there
-        meta, path = ctx.exchange.latest()
-        if meta["episodes"] >= done - 1:
-            return meta, path
-        if not waiting:
-            ctx.say(f"[run] learner 대기: 스냅숏 반영 {meta['episodes']}개, 완료 시도 {done}개")
-            waiting = True
-        if ctx.operator.quit:
-            return None
-        if ctx.service is not None:  # mock: in-process learner
-            ctx.service.poll()
-        ctx.wait(0.5)
-
-
 def stage_train(ctx: Context, episodes: int | None) -> dict:
+    import torch
+
+    from .exchange import RETRYABLE
+
     online = ctx.run / "online"
     online.mkdir(parents=True, exist_ok=True)
+    anchor = torch.load(ctx.init, map_location="cpu", weights_only=True)
 
     def make_spec():
         start = ctx.clock()
-        found = next_snapshot(ctx, online)
+        if ctx.service is not None:  # mock: in-process learner
+            ctx.service.poll()
+        found = ctx.exchange.receive(online, anchor, abort=lambda: ctx.operator.quit, max_lag=1, say=ctx.say)
         if found is None:
             return None
-        meta, path = found
+        data, path = found
         check_actor(ctx, path)
         n = _count(online) + 1
         extra = {
-            "snapshot": meta["file"],
-            "snapshot_episodes": meta["episodes"],
-            "lag": n - 1 - meta["episodes"],
+            "snapshot": path.name,
+            "learner_id": data["run_id"],
+            "snapshot_episodes": data["episodes"],
+            "lag": n - 1 - data["episodes"],
             "learner_wait_s": round(ctx.clock() - start, 3),
-            "learner_s_of_snapshot": meta["learner_seconds"],
         }
-        return Spec("train", path, online, f"{n:06d}", extra=extra)
+        return Spec("train", path, online, f"{n:06d}", extra=extra, start=next_start(ctx, online))
 
     def after(record, ep):
         if ep is None:
             return
         try:
             ctx.exchange.sync(online, "online")
-        except Exception as exc:  # retried in next_snapshot before the next attempt
+        except RETRYABLE as exc:  # receive() sends it again before the next attempt
             ctx.say(f"[run] learner로 전송 실패, 다음 시도 전에 다시 보낸다: {exc}")
         if ctx.service is not None:
             ctx.service.poll()
 
-    return summarize(series(ctx, make_spec, episodes, after))
+    return summarize(series(ctx, make_spec, episodes, after, lambda: show_start(ctx, next_start(ctx, online))))
 
 
 def stage_eval(ctx: Context, checkpoint: Path | None, attempts: int) -> dict:
+    import torch
+
     if checkpoint is None:
         _, checkpoint = ctx.exchange.latest()
     check_actor(ctx, checkpoint)
+    run_id = torch.load(checkpoint, map_location="cpu", weights_only=True).get("run_id")
     folder = ctx.run / "eval" / checkpoint.stem
-    scores = ctx.run / "eval_scores.json"
+    extra = {"snapshot": checkpoint.name, "learner_id": run_id}
 
     def after(record, _):
-        table = json.loads(scores.read_text()) if scores.is_file() else {}
-        row = table.setdefault(checkpoint.name, {"success": 0, "valid": 0})
-        if record["result"] in ("0", "1"):
-            row["valid"] += 1
-            row["success"] += record["result"] == "1"
-        scores.write_text(json.dumps(table, indent=2))
-        if ctx.exchange is not None:
-            ctx.exchange.push(scores)  # the learner keeps the best evaluated snapshot
+        if ctx.exchange is not None and run_id:
+            ctx.exchange.publish_scores(ctx.run, run_id)  # the learner keeps the best evaluated snapshot
 
-    return summarize(series(ctx, lambda: Spec("eval", checkpoint, folder, f"{_count(folder) + 1:06d}"), attempts, after))
+    return summarize(series(ctx, lambda: Spec("eval", checkpoint, folder, f"{_count(folder) + 1:06d}", extra=extra,
+                                              start=next_start(ctx, folder)),
+                            attempts, after, lambda: show_start(ctx, next_start(ctx, folder))))
+
+
+def stage_full(ctx: Context, checkpoint: Path | None, attempts: int) -> dict:
+    """Whole task through the synchronous executor; the residual turns on only after the regrasp gate."""
+    if checkpoint is not None:
+        check_actor(ctx, checkpoint)
+    folder = ctx.run / "full" / ("base" if checkpoint is None else checkpoint.stem)
+    mode = "base_only" if checkpoint is None else "eval"
+    return summarize(series(ctx, lambda: Spec(mode, checkpoint, folder, f"{_count(folder) + 1:06d}", full_task=True),
+                            attempts))
 
 
 def stage_ab(ctx: Context, plan_dir: Path, checkpoint: Path) -> dict:
-    """Blind A/B from ab_assign: the screen shows only the label and start condition (docs/10 §2)."""
+    """Blind A/B over an ab_assign plan: the screen shows only the label and start condition (docs/10 §2).
+
+    Results go into the plan's scores.csv in order, bound to this setup (evaluation_setup.json), with
+    neutral notes. A rerun resumes at the first unscored trial after checking the earlier rows against
+    cycle_log.jsonl.
+    """
+    from .evaluation import BlindSchedule
+    from .evaluation import records as logged
+
     check_actor(ctx, checkpoint)
-    trials = json.loads((plan_dir / "ab_key.json").read_text())["trials"]
-    sheet = ctx.run / "ab_runs.csv"
-    done = set()
-    if sheet.is_file():
-        with sheet.open(newline="") as f:
-            done = {int(r["trial"]) for r in csv.DictReader(f)}
+    ctx.blind = True
+    binding = {"mock": ctx.mock, "code": ctx.key["code"], "config": ctx.key.get("config"), "prompt": ctx.prompt,
+               "safety": ctx.safety.digest, "calibration": ctx.port.id, "pi05": ctx.key["pi05"],
+               "init": ctx.key["init"], "checkpoint": digest(checkpoint), "max_steps": ctx.safety.max_steps,
+               "catalogue": ctx.catalogue, "tolerance": ctx.tolerance}
+    schedule = BlindSchedule(plan_dir, ctx.starts, binding, logged(ctx.run, "ab"))
     records = []
-    for trial in (t for t in trials if t["trial"] not in done):
-        public = {k: trial[k] for k in AB_COLUMNS[:6]}  # never the policy
+    while schedule.next < len(schedule.key):
+        trial = schedule.key[schedule.next]
+        public = {k: trial[k] for k in ("trial", "pair", "start_id", "reset_seed", "order")}  # never the policy
+        ref = ctx.starts[trial["start_id"]] if ctx.starts else None
         while True:
-            ctx.say(f"[ab] 시행 {trial['trial']}/{len(trials)}  라벨 {trial['label']}  시작 조건 {trial['start_id']} "
+            ctx.say(f"[ab] 시행 {trial['trial']}/{len(schedule.key)}  라벨 {trial['label']}  시작 조건 {trial['start_id']} "
                     f"(reset_seed {trial['reset_seed']}). 이 조건으로 리셋한 뒤 r")
+            show_start(ctx, ref)
             if not wait_start(ctx):
                 return _ab_summary(records)
             ctx.ready_at = ctx.clock()
             base = trial["policy"] == "base"
             spec = Spec("base_only" if base else "eval", None if base else checkpoint, ctx.run / "ab",
-                        f"trial{trial['trial']:03d}", label=trial["label"], extra={"trial": trial["trial"]})
+                        f"trial{trial['trial']:03d}", label=trial["label"], extra={**public, "plan": schedule.plan},
+                        start=ref, video_root=plan_dir)
             record, _ = attempt(ctx, spec)
             if record["result"] != "not_started":
                 break
         records.append(record)
-        new = not sheet.is_file()
-        with sheet.open("a", newline="") as f:
-            writer = csv.DictWriter(f, AB_COLUMNS)
-            if new:
-                writer.writeheader()
-            writer.writerow({
-                **public,
-                "result": record["result"],
-                "failure_code": record.get("failure_code", ""),
-                "steps": record.get("steps", ""),
-                "safety_events": "",
-                "front_video": "",
-                "left_video": "",
-                "note": record.get("reason", "") or Path(record.get("file", "")).name,
-            })
+        schedule.record(record)
         if ctx.operator.quit:
             break
+    if schedule.next == len(schedule.key):
+        ctx.say("[ab] 모든 시행을 기록했다. 판정자에게는 scores.csv와 video/만 전달한다")
     return _ab_summary(records)
 
 
@@ -527,34 +782,34 @@ def _ab_summary(records: list[dict]) -> dict:
     return out
 
 
+def run_stage(ctx: Context, stage: str, args) -> tuple[bool | None, dict]:
+    """One stage on a built context. Returns (passed for chain stages else None, details)."""
+    s = ctx.safety.stages
+    if stage == "dry":
+        details = run_dry(ctx)
+        ctx.write(details)
+        return healthy("dry", [details], ctx.safety), details
+    if stage == "base_only":
+        folder = ctx.run / "eval/base_only"
+        records = series(ctx, lambda: Spec("base_only", None, folder, f"{_count(folder) + 1:06d}"),
+                         s.base_only_attempts)
+        return healthy("base_only", records, ctx.safety), summarize(records)
+    if stage == "zero":
+        check_actor(ctx, ctx.init, zero=True)
+        folder = ctx.run / "eval/zero"
+        records = series(ctx, lambda: Spec("eval", ctx.init, folder, f"{_count(folder) + 1:06d}", zero=True),
+                         s.zero_attempts)
+        return healthy("zero", records, ctx.safety), summarize(records)
+    if stage == "train":
+        return None, stage_train(ctx, args.episodes)
+    if stage == "eval":
+        return None, stage_eval(ctx, args.checkpoint, args.attempts)
+    if stage == "full":
+        return None, stage_full(ctx, args.checkpoint, args.attempts)
+    return None, stage_ab(ctx, args.ab_dir, args.checkpoint)
+
+
 # ----- construction ----------------------------------------------------------------
-
-
-def stage_key(safety, port: Port, checkpoint_id: str, mock: bool) -> dict:
-    return {"safety": safety.digest, "calibration": port.id, "pi05": checkpoint_id, "mock": mock}
-
-
-def rby1_config(cfg: dict, mock: bool):
-    from lerobot.cameras import Cv2Rotation
-    from lerobot.cameras.realsense.configuration_realsense import RealSenseCameraConfig
-    from lerobot_robot_rby1.config_rby1 import Rby1Config
-
-    from ..data.record_with_stages import cameras_arg
-
-    cams = json.loads(cameras_arg(cfg, allow_placeholder=mock).split("=", 1)[1])
-    cameras = {
-        name: RealSenseCameraConfig(
-            serial_number_or_name=c["serial_number_or_name"],
-            fps=30,
-            width=c["width"],
-            height=c["height"],
-            rotation=Cv2Rotation(c["rotation"]),
-        )
-        for name, c in cams.items()
-    }
-    return Rby1Config(
-        address=cfg["robot"]["address"], model="m", version="1.2", cameras=cameras, move_to_ready_on_connect=False
-    )
 
 
 class MockPi05:
@@ -567,19 +822,47 @@ class MockPi05:
         return np.tile(np.asarray(state, dtype=np.float32), (40, 1))
 
 
-class MockDriver:
-    """Plays the operator in mock runs: t when idle, r in teleop, a verdict after `steps` commands."""
+class MockFullPi05(MockPi05):
+    """Full-task stand-in: the first chunk of each attempt hands the connector left -> right -> left.
 
-    def __init__(self, operator: Operator, verdicts=("1",), steps: int = 6, confirm_keys: str = "05"):
+    Gripper columns (right, left): left holds, right takes the head while left opens, left takes it back.
+    """
+
+    def __init__(self, hold: int = 4):
+        self.hold, self.fresh = hold, True
+
+    def begin(self) -> None:
+        self.fresh = True
+
+    def __call__(self, state, images, prompt):
+        chunk = super().__call__(state, images, prompt)
+        chunk[:, 14:] = (1.0, 0.0)
+        if self.fresh:
+            self.fresh = False
+            chunk[self.hold:2 * self.hold, 14:] = (0.0, 1.0)
+        return chunk
+
+
+class MockDriver:
+    """Plays the operator in mock runs: t when idle, r in teleop, a verdict after `steps` commands.
+
+    After `limit` attempts it presses q, so a mock run whose attempts never count ends instead of waiting.
+    """
+
+    def __init__(self, operator: Operator, verdicts=("1",), steps: int = 6, confirm_keys: str = "05", on_attempt=None,
+                 limit: int = 20):
         self.operator, self.verdicts, self.steps, self.confirm_keys = operator, list(verdicts), steps, confirm_keys
         self.name, self.count, self.attempts = "idle", 0, 0
+        self.on_attempt, self.limit = on_attempt, limit
 
     def notify(self, name: str) -> None:
         self.name, self.count = name, 0
         if name == "idle":
-            self.operator.on_key("t")
+            self.operator.on_key("q" if self.attempts >= self.limit else "t")
         elif name == "attempt":
             self.attempts += 1
+            if self.on_attempt is not None:
+                self.on_attempt()
         elif name == "confirm":
             for ch in self.confirm_keys:
                 self.operator.on_key(ch)
@@ -595,72 +878,80 @@ class MockDriver:
             self.operator.on_key("s")
 
 
-def mock_robot(hold, grippers=(1.0, 0.0)):
-    from ..robot.mock_rby1 import MockHoldRby1
-
-    robot = MockHoldRby1(
-        rby1_config(yaml.safe_load(ROBOT_CONFIG.read_text()), mock=True),
-        hold_time=hold.hold_time,
-        stop_minimum_time=hold.stop_minimum_time,
-        stop_hold_time=hold.stop_hold_time,
-    )
-    robot.connect()
-    robot.set_pose(grippers=grippers)
-    return robot
-
-
-def mock_leader(grippers=(1.0, 0.0)):
-    from lerobot_robot_rby1.config_rby1 import READY_LEFT, READY_RIGHT
-
-    from ..robot.mock_rby1 import MockLeader
-
-    action = {f"right_arm_{i}": float(v) for i, v in enumerate(READY_RIGHT)}
-    action.update({f"left_arm_{i}": float(v) for i, v in enumerate(READY_LEFT)})
-    action.update(right_gripper_0=float(grippers[0]), left_gripper_0=float(grippers[1]))
-    return MockLeader(action)
-
-
 def build(args, stage: str) -> Context:
     """Check everything that needs no robot first, then connect (real) or build stand-ins (mock)."""
     if args.mock and args.real:
         raise SystemExit("[run] --mock과 --real은 함께 쓸 수 없다")
     try:
         safety = load_safety(args.safety)
-        if stage in SENDS:
+        if not args.mock:
             safety.require_approval()
     except Incomplete as exc:
         raise SystemExit(f"[run] 실행 거부. {exc}") from exc
     cfg = yaml.safe_load(args.config.read_text())
-    if not args.mock:
-        if stage in SENDS and (not args.real or cfg.get("executor", {}).get("allow_real") is not True):
-            raise SystemExit("[run] 명령 전송 단계는 --real과 robot.yaml executor.allow_real: true가 모두 필요하다")
-        if stage == "dry" and args.real:
-            raise SystemExit("[run] dry는 명령을 보내지 않는다. --real 없이 실행한다")
+    if not args.mock and (not args.real or cfg.get("executor", {}).get("allow_real") is not True):
+        raise SystemExit("[run] 로봇에 접속하는 단계(dry 포함)는 --real과 robot.yaml executor.allow_real: true가 "
+                         "모두 필요하다(ADR-039)")
     port = Port.load(args.calibration)
     checkpoint_id = MockPi05.checkpoint_id if args.mock else args.checkpoint_id
     if not checkpoint_id:
         raise SystemExit("[run] --checkpoint-id(π0.5 서버가 서빙하는 체크포인트 이름)가 필요하다")
-    key = stage_key(safety, port, checkpoint_id, args.mock)
-    log = StageLog(args.stage_log)
-    log.require(stage, key)
+    key = stage_key(safety, port, checkpoint_id, args.init, args.mock, args.config)
+    catalogue, tolerance = getattr(args, "catalogue", None), getattr(args, "start_tolerance", None)
+    starts = None
+    if (catalogue is None) != (tolerance is None):
+        raise SystemExit("[run] --catalogue와 --start-tolerance(실측 양수 4개)는 함께 쓴다")
+    if stage == "ab" and not args.mock and catalogue is None:
+        raise SystemExit("[run] 실로봇 A/B는 평가용 시작 자세 목록(--catalogue, --start-tolerance)이 필요하다(ADR-044)")
+    if catalogue is not None:
+        try:
+            data = load_catalogue(catalogue, "evaluation" if stage == "ab" else "train", ModelM(), port)
+            StartCheck(data["starts"][0], tolerance, ModelM())
+        except (ValueError, KeyError) as exc:
+            raise SystemExit(f"[run] 시작 자세 목록 거부: {exc}") from exc
+        if data["rule"] != asdict(safety.rule):
+            raise SystemExit("[run] 시작 자세 목록의 정렬 규칙이 safety.yaml gate와 다르다")
+        starts = {ref["id"]: ref for ref in data["starts"]}
+    log = None
+    if not args.mock:
+        log = StageLog(STAGE_LOG)
+        log.require(stage, key, safety)
+        low = safety.stages.below_floor()
+        if low:
+            raise SystemExit(f"[run] safety.yaml stages가 최소값보다 작다(사용자 확정 2026-12-15): {', '.join(low)}")
+        if stage == "full" and safety.full_task is None:
+            raise SystemExit("[run] [결정 필요] safety.yaml full_task(전체 작업 박스, max_steps)가 비어 있다. "
+                             "pilot_report --port의 8번(full_task) 결과를 넣는다")
+    # The actor files are checked before any robot connection (M2-02); the stages check them again.
+    actors = {"zero": [(args.init, True)], "train": [(args.init, False)]}.get(stage, [])
+    if getattr(args, "checkpoint", None) is not None:
+        actors.append((args.checkpoint, False))
+    for path, zero in actors:
+        _check_actor(path, safety, port, args.mock, checkpoint_id, args.device, zero=zero)
     run = Path(args.run)
     run.mkdir(parents=True, exist_ok=True)
     count = len((run / "cycle_log.jsonl").read_text().splitlines()) if (run / "cycle_log.jsonl").is_file() else 0
-    print(f"[run] safety.yaml digest {safety.digest} ({safety.path}), 승인 {safety.approved_by} {safety.approved_date}")
-    print(f"[run] 보정 {port.id[:16]}  π0.5 {checkpoint_id}  mock {args.mock}")
+    args.say(f"[run] code {key['code']}  safety.yaml digest {safety.digest} ({safety.path}), "
+             f"승인 {safety.approved_by} {safety.approved_date}")
+    args.say(f"[run] 보정 {port.id[:16]}  π0.5 {checkpoint_id}  init {str(key['init'])[:16]}  mock {args.mock}")
     model = ModelM()
     sends = stage in SENDS
     if args.mock:
-        operator = Operator()
-        driver = MockDriver(operator, verdicts=args.mock_verdicts.split(","))
-        env = Rby1Env(mock_robot(safety.hold), operator, mock=True, allow_real=False, commands=sends,
-                      sleep=driver.tick, phase=driver.notify)
-        ctx = Context(env, operator, model, port, safety, MockPi05(), MOCK_PROMPT, run, key, log, True,
-                      tick=driver.tick, notify=driver.notify, teleop=mock_leader() if sends else None)
+        from ..robot.mock_rby1 import mock_leader, mock_robot
+
+        operator = Operator(full_task=stage == "full", say=args.say)
+        infer = MockFullPi05() if stage == "full" else MockPi05()
+        driver = MockDriver(operator, verdicts=args.mock_verdicts.split(","), steps=args.mock_steps,
+                            on_attempt=getattr(infer, "begin", None))
+        env = Rby1Env(mock_robot(safety.hold.hold_time), operator, mock=True, allow_real=False, commands=sends,
+                      sleep=driver.tick, phase=driver.notify, say=args.say, grip_close=safety.rule.close)
+        ctx = Context(env, operator, model, port, safety, infer, MOCK_PROMPT, run, key, log, True,
+                      tick=driver.tick, notify=driver.notify, teleop=mock_leader() if sends else None, say=args.say)
     else:
         from ..data.key_listener import StdinKeyListener
         from ..data.record_with_stages import check_live_devices
-        from ..robot.hold_rby1 import HoldRby1
+        from ..robot.hold_rby1 import HoldRby1, rby1_config
+        from ..safety.watchdog import Watchdog
 
         if not StdinKeyListener.available():
             raise SystemExit("[run] 키 입력용 터미널(tty)에서 실행해야 한다")
@@ -673,16 +964,14 @@ def build(args, stage: str) -> Context:
         infer.ping()
         rcfg = rby1_config(cfg, mock=False)
         check_live_devices(rcfg)
-        robot = HoldRby1(
-            rcfg,
-            hold_time=safety.hold.hold_time,
-            stop_minimum_time=safety.hold.stop_minimum_time,
-            stop_hold_time=safety.hold.stop_hold_time,
-        )
+        robot = HoldRby1(rcfg, hold_time=safety.hold.hold_time)
         listener = None
-        operator = Operator(alive=lambda: listener is not None and listener._thread.is_alive())
+        operator = Operator(alive=lambda: listener is not None and listener._thread.is_alive(),
+                            full_task=stage == "full")
         listener = StdinKeyListener(operator.on_key)
-        print("[run] 로봇 연결: 전원·서보 켜짐, 그리퍼 호밍. 그리퍼에 커넥터가 없어야 한다")
+        print("[run] 로봇 연결: 전원·서보 켜짐, 그리퍼 호밍(그리퍼가 움직인다). dry도 같다(ADR-047)")
+        if input("[run] 양손 그리퍼가 비어 있는가? 비어 있으면 y: ").strip().lower() != "y":
+            raise SystemExit("[run] 그리퍼를 비운 뒤 다시 실행한다")
         robot.connect()
         if not robot.controller_ok():
             raise SystemExit("[run] 컨트롤 매니저가 Enabled가 아니다. fault는 사용자가 확인한 뒤 해제한다")
@@ -696,9 +985,14 @@ def build(args, stage: str) -> Context:
             )
             teleop.connect()
         listener.start()
-        env = Rby1Env(robot, operator, mock=False, allow_real=sends, commands=sends)
+        address = cfg["robot"]["address"]
+        env = Rby1Env(robot, operator, mock=False, allow_real=sends, commands=sends,
+                      watchdog=lambda: Watchdog(address, safety.limits), grip_close=safety.rule.close)
         ctx = Context(env, operator, model, port, safety, infer, cfg["task_prompt"], run, key, log, False,
                       teleop=teleop)
+    ctx.stage, ctx.init = stage, args.init
+    ctx.starts, ctx.tolerance = starts, tolerance
+    ctx.catalogue = None if catalogue is None else digest(catalogue)
     ctx.count, ctx.device, ctx.seed = count, args.device, args.seed
     if stage in ("train", "eval") and args.learner:
         from .exchange import Exchange
@@ -710,33 +1004,12 @@ def build(args, stage: str) -> Context:
             if args.demos is None or args.rl_config is None:
                 raise SystemExit("[run] mock train은 --demos와 --rl-config가 필요하다 (mock-setup 출력)")
             ctx.service = Service(Path(args.learner), args.demos, device="cpu", config=args.rl_config, synthetic=True)
-    print(HELP)
+    if not args.mock:
+        print(HELP)
     return ctx
 
 
-# ----- mock files ------------------------------------------------------------------
-
-
-def mock_safety() -> dict:
-    """Permissive values for the robot-free stand-ins only. Never a real-robot value."""
-    seven = lambda v: {"right": [v] * 7, "left": [v] * 7}  # noqa: E731
-    return {
-        "approved_by": "mock",
-        "approved_date": "2026-12-14",
-        "limits": {
-            "torque_nm": seven(10.0), "current_a": seven(60.0), "tracking_rad": seven(0.5), "step_rad": seven(0.5),
-            "port_speed_mps": 0.2, "slow_radius_m": 0.03,
-            "left_min_m": [-0.2, -0.2, -0.2], "left_max_m": [0.2, 0.2, 0.05],
-            "right_min_m": [-2.0, -2.0, -2.0], "right_max_m": [2.0, 2.0, 2.0],
-            "joint_margin_rad": 0.01, "max_age_s": 0.5, "max_pause_s": 0.5, "over_insertion_m": 0.002,
-        },
-        "gate": {"close": 0.3, "opened": 0.7, "empty": "off", "near_m": 0.05, "far_m": 0.08, "n_on": 3, "n_off": 5,
-                 "max_steps": 60},
-        "residual": {"action_scale_m": [0.002, 0.002, 0.003], "clip_q_rad": 0.02, "rotation_axes": [],
-                     "rotation_scale_rad": []},
-        "hold": {"hold_time_s": 1.0, "stop_minimum_time_s": 0.5, "stop_hold_time_s": 5.0},
-        "reset": {"retreat_m": 0.01, "retreat_speed_mps": 0.05, "ready_minimum_time_s": 1.0},
-    }
+# ----- mock files and the mock stage ------------------------------------------------
 
 
 def mock_setup(output: Path) -> dict:
@@ -744,11 +1017,12 @@ def mock_setup(output: Path) -> dict:
     a small rl.yaml, two mock demos with manifest, init.pt and an empty learner folder."""
     import torch
 
+    from ..robot.mock_rby1 import mock_robot
     from ..rl.train import prepare
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
-    (output / "safety.yaml").write_text("# mock only. Never use on the robot.\n" + yaml.safe_dump(mock_safety()))
+    (output / "safety.yaml").write_text("# mock only. Never use on the robot.\n" + yaml.safe_dump(mock_values()))
     s = load_safety(output / "safety.yaml")
     rl = yaml.safe_load((REPO / "rby1_resfit/configs/rl.yaml").read_text())
     rl["learner"].update(hidden_dim=32, embed_dim=16, ensemble_size=2)
@@ -756,7 +1030,7 @@ def mock_setup(output: Path) -> dict:
     (output / "rl.yaml").write_text(yaml.safe_dump(rl))
 
     model = ModelM()
-    robot = mock_robot(s.hold)
+    robot = mock_robot(s.hold.hold_time)
     robot.get_observation()
     pose = model.fk(np.asarray(robot.resfit_latest()[0].arrays["position"]))
     port = Port(pose[:3, 3], pose[:3, :3], pose[:3, :3], 0.02)
@@ -766,7 +1040,8 @@ def mock_setup(output: Path) -> dict:
     demos.mkdir()
     operator = Operator(say=lambda _: None)
     driver = MockDriver(operator, verdicts=("1",), steps=25)
-    env = Rby1Env(robot, operator, mock=True, allow_real=False, commands=True, sleep=driver.tick, say=lambda _: None)
+    env = Rby1Env(robot, operator, mock=True, allow_real=False, commands=True, sleep=driver.tick, say=lambda _: None,
+                  grip_close=s.rule.close)
     items = []
     for i in range(2):
         operator.begin()
@@ -778,7 +1053,7 @@ def mock_setup(output: Path) -> dict:
         ep.save(demos / f"demo_{i:06d}.npz")
         items.append({"id": f"demo_{i:06d}", "transitions": len(ep)})
     manifest = {"checkpoint_id": MockPi05.checkpoint_id, "calibration_id": port.id, "task": MOCK_PROMPT,
-                "prefix": 20, "episodes": items, "rotation_axes": []}
+                "prefix": 20, "episodes": items, "rotation_axes": [], "alignment_rule": asdict(s.rule)}
     (demos / "manifest.json").write_text(json.dumps(manifest, indent=2))
     (output / "learner/online").mkdir(parents=True)
     torch.set_num_threads(1)
@@ -787,82 +1062,151 @@ def mock_setup(output: Path) -> dict:
     return {k: str(output / k) for k in ("safety.yaml", "port.npz", "rl.yaml", "demos", "init.pt", "learner")}
 
 
+MOCK_PLAN = (("base_only", {}), ("zero", {}), ("train", {"episodes": 3}), ("eval", {"attempts": 2}),
+             ("full", {"attempts": 2}), ("ab", {}))
+
+
+def stage_mock(run: Path, say=print) -> tuple[bool, list[dict]]:
+    """Every sending stage once with stand-ins, in a new folder under `run`. Returns (passed, per-stage rows)."""
+    from ..tools import ab_assign
+
+    root = Path(run) / f"mock_{time.time_ns()}"
+    files = mock_setup(root / "files")
+    ab_assign.plan(root / "ab_plan", 1, 0)
+    rows = []
+    for stage, options in MOCK_PLAN:
+        argv = [stage, "--mock", "--run", str(root / stage), "--calibration", files["port.npz"],
+                "--safety", files["safety.yaml"], "--init", files["init.pt"]]
+        if stage == "train":
+            argv += ["--learner", files["learner"], "--demos", files["demos"], "--rl-config", files["rl.yaml"],
+                     "--episodes", str(options["episodes"])]
+        if stage == "eval":
+            argv += ["--learner", files["learner"], "--attempts", str(options["attempts"])]
+        if stage == "full":
+            argv += ["--attempts", str(options["attempts"]), "--mock-steps", "25"]
+        if stage == "ab":
+            argv += ["--ab-dir", str(root / "ab_plan"), "--checkpoint", files["init.pt"]]
+        args = parser().parse_args(argv)
+        args.say = say
+        ctx = build(args, stage)
+        try:
+            passed, details = run_stage(ctx, stage, args)
+        finally:
+            ctx.env.stop()
+        if passed is None:
+            want = options.get("episodes") or options.get("attempts") or details["attempts"]
+            passed = details["valid"] >= want and details["system_faults"] == 0 and details["f8"] == 0
+        rows.append({"stage": stage, "passed": bool(passed), **details})
+    return all(r["passed"] for r in rows), rows
+
+
 # ----- CLI -------------------------------------------------------------------------
 
 
-def main(argv=None) -> None:
+def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="stage", required=True)
     sub.add_parser("mock-setup", help="robot-free files for --mock runs").add_argument("--output", type=Path, required=True)
-    for name in ("dry", "base_only", "zero", "train", "eval", "ab"):
+    sub.add_parser("mock", help="every sending stage with stand-ins; unlocks dry for this code").add_argument(
+        "--run", type=Path, required=True)
+    for name in ("dry", "base_only", "zero", "train", "eval", "ab", "full"):
         s = sub.add_parser(name)
         s.add_argument("--run", type=Path, required=True, help="this executor's run folder")
         s.add_argument("--calibration", type=Path, required=True, help="port.npz from calibrate_port")
+        s.add_argument("--init", type=Path, required=True, help="init.pt from train.py init (part of the stage key)")
         s.add_argument("--checkpoint-id", default="", help="π0.5 checkpoint name the server reports")
         s.add_argument("--pi05-host", default="127.0.0.1")
         s.add_argument("--pi05-port", type=int, default=5555)
         s.add_argument("--safety", type=Path, default=SAFETY)
         s.add_argument("--config", type=Path, default=ROBOT_CONFIG)
-        s.add_argument("--stage-log", type=Path, default=STAGE_LOG)
         s.add_argument("--device", default="cpu", help="actor inference device on this PC")
         s.add_argument("--seed", type=int, default=0)
-        s.add_argument("--real", action="store_true", help="send commands (base_only and later)")
-        s.add_argument("--mock", action="store_true", help="no robot: in-process stand-ins")
+        s.add_argument("--real", action="store_true", help="connect to the robot (every stage but --mock)")
+        s.add_argument("--mock", action="store_true", help="no robot: in-process stand-ins, no stage log")
         s.add_argument("--mock-verdicts", default="1", help="mock only: keys per attempt, e.g. 1,05,s")
-        if name == "dry":
-            s.add_argument("--seconds", type=float, default=30.0)
-            s.add_argument("--checkpoint", type=Path, help="optional actor whose proposals are checked too")
-        if name in DEFAULT_ATTEMPTS:
-            s.add_argument("--attempts", type=int, default=DEFAULT_ATTEMPTS[name], help="valid (0/1) attempts")
-        if name in ("zero", "eval", "ab"):
-            s.add_argument("--checkpoint", type=Path, required=name != "eval")
+        s.add_argument("--mock-steps", type=int, default=6, help="mock only: commands before the verdict key")
+        if name in ("eval", "full"):
+            s.add_argument("--attempts", type=int, default=10, help="valid (0/1) attempts")
+        if name in ("eval", "ab", "full"):
+            s.add_argument("--checkpoint", type=Path, required=name == "ab", help="actor snapshot or checkpoint")
         if name in ("train", "eval"):
             s.add_argument("--learner", help="learner run folder: user@host:/path (rsync) or a local path")
         if name == "train":
-            s.add_argument("--episodes", type=int, help="stop after this many attempts (default: until q)")
+            s.add_argument("--episodes", type=int, help="stop after this many valid attempts (default: until q)")
             s.add_argument("--demos", type=Path, help="mock only: demos for the in-process learner")
             s.add_argument("--rl-config", type=Path, help="mock only: learner config")
         if name == "ab":
             s.add_argument("--ab-dir", type=Path, required=True, help="folder with ab_key.json from ab_assign plan")
-    args = p.parse_args(argv)
+        if name in ("train", "eval", "ab"):
+            s.add_argument("--catalogue", type=Path,
+                           help="start catalogue from tools.sample_starts: train split for train/eval, evaluation for ab "
+                                "(required for a real ab)")
+            s.add_argument("--start-tolerance", type=float, nargs=4, metavar=("XYZ_M", "ROT_RAD", "JOINT_RAD", "GRIP"),
+                           help="measured positive tolerances of the manual start, required with --catalogue")
+    return p
+
+
+def _evidence(ctx_run: Path, records: Path, rows: list[dict]) -> dict:
+    files = {str(records.resolve()): digest(records)}
+    for r in rows:
+        if r.get("file"):
+            files[r["file"]] = r["sha256"]
+    return {"records": str(records.resolve()), "files": files}
+
+
+def main(argv=None) -> None:
+    args = parser().parse_args(argv)
     stage = args.stage
     if stage == "mock-setup":
         print(json.dumps(mock_setup(args.output), indent=2))
         return
+    if stage == "mock":
+        run = Path(args.run)
+        records = run / f"stages/mock_{time.time_ns()}.jsonl"
+        records.parent.mkdir(parents=True, exist_ok=True)
+        key = {"code": code_version()}
+        if key["code"] == "unknown":
+            raise SystemExit("[run] 코드 버전을 알 수 없다(git도 deploy_stamp.json도 없다)")
+        log = StageLog(STAGE_LOG)
+        log.record("mock", key, False, status="started")
+        passed, rows = stage_mock(run)
+        with records.open("w") as f:
+            for row in rows:
+                f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        entry = log.record("mock", key, passed, status="completed", run=str(run),
+                           evidence=_evidence(run, records, []), stages={r["stage"]: r["passed"] for r in rows})
+        print(json.dumps(entry, indent=2, ensure_ascii=False))
+        return
+    args.say = print
     if stage == "train" and not args.learner:
         raise SystemExit("[run] train은 --learner가 필요하다")
     if stage == "eval" and args.checkpoint is None and not args.learner:
         raise SystemExit("[run] eval은 --checkpoint 또는 --learner가 필요하다")
     ctx = build(args, stage)
+    chain = stage in CHAIN and ctx.log is not None
+    if chain:
+        ctx.records = ctx.run / f"stages/{stage}_{time.time_ns()}.jsonl"
+        ctx.records.parent.mkdir(parents=True, exist_ok=True)
+        ctx.records.touch()
+        ctx.log.record(stage, ctx.key, False, status="started")  # an interrupted rerun revokes later passes
     try:
-        if stage == "dry":
-            passed, details = run_dry(ctx, args.seconds, args.checkpoint)
-        elif stage == "base_only":
-            folder = ctx.run / "eval/base_only"
-            details = summarize(series(ctx, lambda: Spec("base_only", None, folder, f"{_count(folder) + 1:06d}"),
-                                       args.attempts))
-            passed = healthy(details, args.attempts)
-        elif stage == "zero":
-            check_actor(ctx, args.checkpoint, zero=True)
-            folder = ctx.run / "eval/zero"
-            details = summarize(series(ctx, lambda: Spec("eval", args.checkpoint, folder, f"{_count(folder) + 1:06d}"),
-                                       args.attempts))
-            passed = healthy(details, args.attempts) and (details["max_residual_q"] or 0.0) < ZERO_TOLERANCE
-        elif stage == "train":
-            details, passed = stage_train(ctx, args.episodes), None
-        elif stage == "eval":
-            details, passed = stage_eval(ctx, args.checkpoint, args.attempts), None
-        else:
-            details, passed = stage_ab(ctx, args.ab_dir, args.checkpoint), None
+        passed, details = run_stage(ctx, stage, args)
     finally:
-        ctx.env.hold_now()
-    entry = ctx.log.record(stage, ctx.key, passed, run=str(ctx.run), **details)
+        ctx.env.stop()
+        ctx.env.disarm()
+    if ctx.log is not None:
+        extra = {}
+        if chain:
+            rows = [json.loads(line) for line in ctx.records.read_text().splitlines() if line.strip()]
+            extra = {"status": "completed", "evidence": _evidence(ctx.run, ctx.records, rows)}
+        entry = ctx.log.record(stage, ctx.key, passed, run=str(ctx.run), **extra, **details)
+    else:
+        entry = {"stage": stage, "passed": passed, "mock": True, **details}
     print(json.dumps(entry, indent=2, ensure_ascii=False))
     if passed is False:
         print(f"[run] {stage} 통과 기준 미달. 다음 단계는 거부된다")
     if not ctx.mock and stage in SENDS:
-        print(f"[run] 세션 종료. disconnect는 하지 않는다. 마지막 정지 명령은 {ctx.safety.hold.stop_hold_time:g} s 뒤 "
-              "만료된다(만료 뒤 동작: docs/08 §3). 보조자는 EMO를 계속 들고 있는다")
+        print("[run] 세션 종료. 정지는 cancel_control로 했고 disconnect는 하지 않는다. 보조자는 EMO를 계속 들고 있는다")
 
 
 if __name__ == "__main__":

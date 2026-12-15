@@ -1,5 +1,6 @@
 """Attach one frozen actor snapshot to a separately supplied environment."""
 
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,9 @@ class _BaseOnly:
         from ..rl.learner import LearnerConfig
 
         self.config = LearnerConfig()
+
+    def act(self, *args, **kwargs):
+        raise RuntimeError("Base-only mode cannot request a residual")
 
 
 def load_policy(checkpoint, device="cpu"):
@@ -45,6 +49,7 @@ def run_attempt(
     max_steps=450,
     rule=None,
     episode_id=None,
+    **options,
 ):
     """Load only at an episode boundary. Save one atomic NPZ unless marked invalid.
 
@@ -52,6 +57,7 @@ def run_attempt(
     confirm the label and save. base_only may run without a checkpoint (π0.5
     evaluation before any RL). Held-out evaluation files are not accepted by
     the trainer. Production device setup and resets belong to env.
+    `options` go to collect (full_task, start_check, video, zero_required, notes).
     """
     if output is not None:
         output = Path(output)
@@ -72,6 +78,8 @@ def run_attempt(
             raise ValueError("Calibration or mock flag differs from checkpoint")
         if not data["synthetic"] and data["task"] != prompt:
             raise ValueError("Task prompt differs from the demonstration prompt")
+        if rule is not None and data.get("alignment_rule") != asdict(rule):
+            raise ValueError("Alignment rule differs from the checkpoint's demonstrations")  # M2-02: snapshots too
         if mode == "train":
             mode = "warmup" if data["steps"] < data["schedule"]["learning_starts"] else "explore"
     if real and (env.is_mock or infer.checkpoint_id != ckpt_id):
@@ -91,6 +99,7 @@ def run_attempt(
         rule=rule,
         real=real,
         rng=np.random.default_rng(seed),
+        **options,
     )
     if ep is not None and output is not None:
         ep.save(output)
@@ -108,7 +117,7 @@ class FullTaskPreview:
         from .stage_detector import Rule, StageDetector
 
         self.model, self.port, self.policy, self.actor = model, port, policy, actor
-        self.gate = StageDetector(rule or Rule())
+        self.gate = StageDetector(rule or Rule(), require_regrasp=True)
         self.done = False
         self.policy.reset()
 
@@ -130,7 +139,8 @@ class FullTaskPreview:
             self.policy.reset()
         base = self.policy.action(obs.state, obs.images)
         if not active or self.actor is None:
-            return base, base.copy(), np.zeros(3, np.float32)
+            width = 3 if self.actor is None else len(self.actor.config.scale)
+            return base, base.copy(), np.zeros(width, np.float32)
         features = self.model.features(obs.q, base, self.port, self.actor.config.rotation_axes)
         command, dx = self.actor.act(obs.state, base, wrist(obs.images), *features, mode="eval")
         return base, command, dx

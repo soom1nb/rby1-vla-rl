@@ -150,7 +150,18 @@ class Integration(unittest.TestCase):
         infer = Stub(return_value=np.tile(self.state, (40, 1)))
         args = frames, meta, np.tile(self.q, (25, 1)), self.model, self.port, infer, "pi05"
         ep, auto, errors = convert_episode(*args)
-        self.assertEqual((len(ep), len(ep.state), auto, infer.call_count), (21, 22, 2, 2))
+        self.assertEqual((len(ep), len(ep.state), auto, infer.call_count), (21, 22, None, 2))  # no regrasp in this fixture
+        infer.reset_mock()
+        frames_regrasp = [dict(f) for f in frames]
+        for i, grips in enumerate([(1.0, 0.0)] * 3 + [(0.0, 1.0)] * 3 + [(1.0, 0.0)] * 19):
+            state = np.array(frames[i]["observation.state"], copy=True)
+            state[14:] = grips
+            frames_regrasp[i]["observation.state"] = state
+        frames_regrasp = Frames(frames_regrasp)
+        ep2, auto, _ = convert_episode(frames_regrasp, *args[1:], rotation_axes=(2,))
+        self.assertEqual(auto, 10)  # phases end at frames 2, 5, 8; the gate needs n_on more readings
+        self.assertEqual(ep2.jpinv.shape[-1], 4)
+        infer.reset_mock()
         self.assertEqual(errors.shape, (21, 3))
         np.testing.assert_array_equal(ep.action[-1], frames[23]["action"])
         np.testing.assert_array_equal(ep.reward, [0] * 20 + [1])
@@ -412,8 +423,10 @@ class Integration(unittest.TestCase):
             agent.actor[-1].bias.fill_(0.5)
         infer = Stub(wraps=self.policy.infer)
         preview = FullTaskPreview(self.model, self.port, ChunkPolicy(infer, "connector"), agent)
-        for _ in range(2):
-            base, command, dx = preview.propose(self.obs)
+        for grips in [(1., 0.)] * 3 + [(0., 1.)] * 3 + [(1., 0.)] * 4:
+            state = self.obs.state.copy()
+            state[14:] = grips
+            base, command, dx = preview.propose(replace(self.obs, state=state))
             np.testing.assert_array_equal(command, base)
             self.assertFalse(dx.any())
         base, command, dx = preview.propose(self.obs)

@@ -22,3 +22,6 @@ id_ed25519
 .netrc
 .git-credentials
 *.local.yaml
+
+# UPC without git: deployed commit stamp (rby1_resfit/tools/deploy_stamp.py)
+deploy_stamp.json

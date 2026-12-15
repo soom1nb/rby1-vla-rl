@@ -1,0 +1,664 @@
+# 원본: third_party/residual-offpolicy-rl/resfit/rl_finetuning/off_policy/rl/q_agent.py 줄 1-663 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+   1| # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.  
+   2| 
+   3| # SPDX-License-Identifier: CC-BY-NC-4.0
+   4| 
+   5| from __future__ import annotations
+   6| 
+   7| import copy
+   8| from contextlib import contextmanager
+   9| 
+  10| import torch
+  11| from torch import nn
+  12| 
+  13| from resfit.rl_finetuning.config.rlpd import QAgentConfig
+  14| from resfit.rl_finetuning.off_policy import common_utils
+  15| from resfit.rl_finetuning.off_policy.common_utils import utils
+  16| from resfit.rl_finetuning.off_policy.networks.encoder import VitEncoder
+  17| from resfit.rl_finetuning.off_policy.rl.actor import Actor
+  18| from resfit.rl_finetuning.off_policy.rl.critic import Critic
+  19| 
+  20| 
+  21| class QAgent(nn.Module):
+  22|     def __init__(
+  23|         self,
+  24|         obs_shape: tuple[int, int, int],
+  25|         prop_shape: tuple[int],
+  26|         action_dim: int,
+  27|         rl_cameras: list[str] | str,
+  28|         cfg: QAgentConfig,
+  29|         residual_actor: bool = False,
+  30|     ):
+  31|         """Initialize the Q-agent.
+  32| 
+  33|         Parameters
+  34|         ----------
+  35|         obs_shape : tuple[int, int, int]
+  36|             Shape (C, H, W) for **a single camera** image.  When multiple
+  37|             cameras are used the same shape is assumed for every view.
+  38|         prop_shape : tuple[int]
+  39|             Shape of the proprioceptive (low-dimensional) observation vector.
+  40|         action_dim : int
+  41|             Number of action dimensions.
+  42|         rl_cameras : list[str] | str
+  43|             Name(s) of the camera images to be used by the RL policy.
+  44|             These are keys into the env's observation. A single string
+  45|             is accepted for backwards-compatibility but the preferred interface
+  46|             is to pass a list of camera names.
+  47|         cfg : QAgentConfig
+  48|             Hyper-parameter configuration dataclass.
+  49|         """
+  50|         super().__init__()
+  51|         # Normalise *rl_cameras* to a list for unified processing
+  52|         if isinstance(rl_cameras, str):
+  53|             rl_cameras = [rl_cameras]
+  54|         assert len(rl_cameras) > 0, "At least one camera must be provided"
+  55| 
+  56|         self.rl_cameras = rl_cameras
+  57|         self.cfg = cfg
+  58|         self.residual_actor = residual_actor
+  59| 
+  60|         # Build the per-camera encoders *after* `self.rl_cameras` is defined so
+  61|         # that the helper function can iterate over them.
+  62|         self.encoders: nn.ModuleList = self._build_encoders(obs_shape)
+  63| 
+  64|         # All encoders share the same architecture ⇒ repr / patch dim are identical.
+  65|         sample_encoder = self.encoders[0]
+  66|         repr_dim_single = int(sample_encoder.repr_dim)  # type: ignore[attr-defined]
+  67|         patch_repr_dim = int(sample_encoder.patch_repr_dim)  # type: ignore[attr-defined]
+  68| 
+  69|         # Concatenate the patch dimension from every camera (dim=1) → overall
+  70|         # representation dimension scales linearly with #cameras.
+  71|         repr_dim = repr_dim_single * len(self.rl_cameras)
+  72|         print("encoder output dim: ", repr_dim)
+  73|         print("patch output dim: ", patch_repr_dim)
+  74| 
+  75|         assert len(prop_shape) == 1
+  76|         prop_dim = prop_shape[0] if cfg.use_prop else 0
+  77| 
+  78|         # create critics & actor
+  79|         self.critic = Critic(
+  80|             repr_dim=repr_dim,
+  81|             patch_repr_dim=patch_repr_dim,
+  82|             prop_dim=prop_dim,
+  83|             action_dim=action_dim,
+  84|             cfg=self.cfg.critic,
+  85|         )
+  86|         self.actor = Actor(repr_dim, patch_repr_dim, prop_dim, action_dim, cfg.actor, residual_actor=residual_actor)
+  87| 
+  88|         self.critic_target = copy.deepcopy(self.critic)
+  89|         self.actor_target = copy.deepcopy(self.actor)
+  90| 
+  91|         print(common_utils.wrap_ruler("encoder weights"))
+  92|         print(self.encoders)
+  93|         common_utils.count_parameters(self.encoders)
+  94| 
+  95|         print(common_utils.wrap_ruler("critic weights"))
+  96|         print(self.critic)
+  97|         common_utils.count_parameters(self.critic)
+  98| 
+  99|         print(common_utils.wrap_ruler("actor weights"))
+ 100|         print(self.actor)
+ 101|         common_utils.count_parameters(self.actor)
+ 102| 
+ 103|         # optimizers
+ 104|         # Freeze encoder parameters if requested
+ 105|         if getattr(self.cfg, "freeze_encoder", False):
+ 106|             for param in self.encoders.parameters():
+ 107|                 param.requires_grad = False
+ 108|             print("🧊 Encoder parameters frozen - no gradient updates will be performed")
+ 109| 
+ 110|         # Create optimizers (PyTorch will ignore frozen parameters)
+ 111|         self.encoder_opt = torch.optim.AdamW(self.encoders.parameters(), lr=self.cfg.critic_lr)
+ 112|         self.critic_opt = torch.optim.AdamW(self.critic.parameters(), lr=self.cfg.critic_lr)
+ 113|         self.actor_opt = torch.optim.AdamW(self.actor.parameters(), lr=self.cfg.actor_lr)
+ 114| 
+ 115|         # LR schedulers for warmup (if warmup is enabled)
+ 116|         self.encoder_scheduler = None
+ 117|         self.critic_scheduler = None
+ 118|         self.actor_scheduler = None
+ 119| 
+ 120|         if self.cfg.lr_warmup_steps > 0:
+ 121|             # LinearLR scheduler that linearly ramps from start_factor to 1.0 over total_iters steps
+ 122|             # Note: start_factor must be > 0 for LinearLR scheduler
+ 123|             warmup_start = self.cfg.lr_warmup_start
+ 124| 
+ 125|             # Calculate start factors for each optimizer
+ 126|             critic_start_factor = warmup_start / self.cfg.critic_lr if self.cfg.critic_lr > 0 else 1e-8
+ 127|             critic_start_factor = max(critic_start_factor, 1e-8)
+ 128| 
+ 129|             actor_start_factor = warmup_start / self.cfg.actor_lr if self.cfg.actor_lr > 0 else 1e-8
+ 130|             actor_start_factor = max(actor_start_factor, 1e-8)
+ 131| 
+ 132|             # Create schedulers with appropriate start factors
+ 133|             self.encoder_scheduler = torch.optim.lr_scheduler.LinearLR(
+ 134|                 self.encoder_opt, start_factor=critic_start_factor, total_iters=self.cfg.lr_warmup_steps
+ 135|             )
+ 136|             self.critic_scheduler = torch.optim.lr_scheduler.LinearLR(
+ 137|                 self.critic_opt, start_factor=critic_start_factor, total_iters=self.cfg.lr_warmup_steps
+ 138|             )
+ 139|             self.actor_scheduler = torch.optim.lr_scheduler.LinearLR(
+ 140|                 self.actor_opt, start_factor=actor_start_factor, total_iters=self.cfg.lr_warmup_steps
+ 141|             )
+ 142| 
+ 143|         # data augmentation
+ 144|         self.aug = common_utils.RandomShiftsAug(pad=4)
+ 145| 
+ 146|         self.bc_policies: list[nn.Module] = []
+ 147|         # to log rl vs bc during evaluation
+ 148|         self.stats: common_utils.MultiCounter | None = None
+ 149| 
+ 150|         self.critic_target.train(False)
+ 151|         self.train(True)
+ 152|         self.to(self.cfg.device)
+ 153| 
+ 154|     def _build_encoders(self, obs_shape):
+ 155|         """Constructs and returns an ``nn.ModuleList`` with one encoder per
+ 156|         camera based on ``self.cfg.enc_type``.  All encoders share the same
+ 157|         architecture and therefore yield feature tensors with identical
+ 158|         dimensions which simplifies feature fusion downstream.
+ 159|         """
+ 160| 
+ 161|         encoders = nn.ModuleList()
+ 162| 
+ 163|         for _ in self.rl_cameras:
+ 164|             if self.cfg.enc_type == "vit":
+ 165|                 enc = VitEncoder(obs_shape, self.cfg.vit).to(self.cfg.device)
+ 166|             else:
+ 167|                 raise AssertionError(f"Unknown encoder type {self.cfg.enc_type}.")
+ 168| 
+ 169|             encoders.append(enc)
+ 170| 
+ 171|         return encoders
+ 172| 
+ 173|     def add_bc_policy(self, bc_policy):
+ 174|         bc_policy.train(False)
+ 175|         self.bc_policies.append(bc_policy)
+ 176| 
+ 177|     def set_stats(self, stats):
+ 178|         self.stats = stats
+ 179| 
+ 180|     def train(self, training=True):
+ 181|         self.training = training
+ 182|         self.encoders.train(training)
+ 183|         self.actor.train(training)
+ 184|         self.critic.train(training)
+ 185| 
+ 186|         assert not self.critic_target.training
+ 187|         for bc_policy in self.bc_policies:
+ 188|             assert not bc_policy.training
+ 189| 
+ 190|     def _min_over_random_two(self, q_values: torch.Tensor) -> torch.Tensor:
+ 191|         """Compute min over a random subset of 2 heads from q_values [K, B, 1]."""
+ 192|         assert q_values.dim() == 3 and q_values.size(-1) == 1
+ 193|         num_heads = q_values.size(0)
+ 194|         if num_heads <= 2:
+ 195|             return torch.min(q_values[0], q_values[1])
+ 196|         # Sample two unique head indices uniformly at random
+ 197|         idx = torch.randperm(num_heads, device=q_values.device)[:2]
+ 198|         subset = q_values.index_select(dim=0, index=idx)  # [2, B, 1]
+ 199|         return subset.min(dim=0).values
+ 200| 
+ 201|     @contextmanager
+ 202|     def override_act_method(self, override_method: str):
+ 203|         original_method = self.cfg.act_method
+ 204|         assert original_method != override_method
+ 205| 
+ 206|         self.cfg.act_method = override_method
+ 207|         yield
+ 208| 
+ 209|         self.cfg.act_method = original_method
+ 210| 
+ 211|     def _encode(self, obs: dict[str, torch.Tensor], augment: bool) -> torch.Tensor:
+ 212|         r"""This function encodes the observation into feature tensor.
+ 213| 
+ 214|         Images may be stored in the replay buffers as uint8 to save GPU memory.  In
+ 215|         that case we convert them to float32 in \[0,1] before feeding them to the
+ 216|         encoders.  If the image is already a float tensor (offline dataset or
+ 217|         direct env observations during evaluation) we assume it is properly
+ 218|         normalised.
+ 219|         """
+ 220|         feats = []
+ 221|         for cam_idx, cam_name in enumerate(self.rl_cameras):
+ 222|             data = obs[cam_name]
+ 223| 
+ 224|             if data.dtype == torch.uint8:
+ 225|                 # uint8 → float32 in [0,1]
+ 226|                 data = data.float().div_(255.0)
+ 227|             else:
+ 228|                 data = data.float()
+ 229| 
+ 230|             if augment:
+ 231|                 data = self.aug(data)
+ 232| 
+ 233|             # Forward pass through the *corresponding* encoder
+ 234|             feat_cam = self.encoders[cam_idx].forward(data, flatten=False)
+ 235|             feats.append(feat_cam)
+ 236| 
+ 237|         # Concatenate along the *patch* dimension (dim=1)
+ 238|         feat_all = torch.cat(feats, dim=1)
+ 239|         return feat_all  # noqa: RET504
+ 240| 
+ 241|     def _maybe_unsqueeze_(self, obs):
+ 242|         should_unsqueeze = False
+ 243|         if obs[self.rl_cameras[0]].dim() == 3:
+ 244|             should_unsqueeze = True
+ 245| 
+ 246|         if should_unsqueeze:
+ 247|             for k, v in obs.items():
+ 248|                 obs[k] = v.unsqueeze(0)
+ 249|         return should_unsqueeze
+ 250| 
+ 251|     def act(self, obs: dict[str, torch.Tensor], *, eval_mode=False, stddev=0.0, cpu=True) -> torch.Tensor:
+ 252|         """This function takes tensor and returns actions in tensor"""
+ 253|         assert not self.training
+ 254|         assert not self.actor.training
+ 255|         # Make a shallow copy of the observation dict
+ 256|         obs = copy.copy(obs)
+ 257|         unsqueezed = self._maybe_unsqueeze_(obs)
+ 258| 
+ 259|         assert "feat" not in obs
+ 260|         obs["feat"] = self._encode(obs, augment=False)
+ 261| 
+ 262|         action = self._act_default(
+ 263|             obs=obs,
+ 264|             eval_mode=eval_mode,
+ 265|             stddev=stddev,
+ 266|             clip=None,
+ 267|             use_target=False,
+ 268|         )
+ 269| 
+ 270|         if unsqueezed:
+ 271|             action = action.squeeze(0)
+ 272| 
+ 273|         action = action.detach()
+ 274|         if cpu:
+ 275|             action = action.cpu()
+ 276|         return action
+ 277| 
+ 278|     def _act_default(
+ 279|         self,
+ 280|         *,
+ 281|         obs: dict[str, torch.Tensor],
+ 282|         eval_mode: bool,
+ 283|         stddev: float,
+ 284|         clip: float | None,
+ 285|         use_target: bool,
+ 286|     ) -> torch.Tensor:
+ 287|         actor = self.actor_target if use_target else self.actor
+ 288|         dist = actor.forward(obs, stddev)
+ 289| 
+ 290|         # Only assert not training when this is called from the public act() method
+ 291|         # (which is used for actual evaluation), not when called internally during training
+ 292|         if eval_mode and not use_target:
+ 293|             assert not self.training
+ 294| 
+ 295|         if eval_mode:
+ 296|             action = dist.mean
+ 297|         else:
+ 298|             action = dist.sample(clip=clip)
+ 299| 
+ 300|         return action
+ 301| 
+ 302|     def update_critic(
+ 303|         self,
+ 304|         obs: dict[str, torch.Tensor],
+ 305|         action: torch.Tensor,
+ 306|         reward: torch.Tensor,
+ 307|         discount: torch.Tensor,
+ 308|         next_obs: dict[str, torch.Tensor],
+ 309|         stddev: float,
+ 310|         importance_weights: torch.Tensor | None = None,
+ 311|     ):
+ 312|         with torch.no_grad():
+ 313|             # use train mode as we use actor dropout
+ 314|             assert self.actor_target.training
+ 315| 
+ 316|             # Predict next residual action and form the combined next action
+ 317|             # Use target_action_noise config to control whether to add noise to target actions
+ 318|             next_residual_action = self._act_default(
+ 319|                 obs=next_obs,
+ 320|                 eval_mode=not self.cfg.target_action_noise,  # Disable noise if target_action_noise=False
+ 321|                 stddev=stddev,
+ 322|                 clip=self.cfg.stddev_clip,
+ 323|                 use_target=True,
+ 324|             )
+ 325| 
+ 326|             if self.residual_actor:
+ 327|                 # Current step: 'action' from the replay buffer is the executed combined action
+ 328|                 # Next step: combine and clamp to match environment execution
+ 329|                 next_action = torch.clamp(next_obs["observation.base_action"] + next_residual_action, -1.0, 1.0)
+ 330|             else:
+ 331|                 next_action = next_residual_action
+ 332| 
+ 333|             # Compute target Q using min over a random subset of 2 heads
+ 334|             target_all = self.critic_target.q_value(next_obs["feat"], next_obs["observation.state"], next_action)
+ 335|             target_q_min = target_all.squeeze(-1)  # [B]
+ 336|             target_q = (reward + (discount * target_q_min)).detach()
+ 337| 
+ 338|         if self.cfg.clip_q_target_to_reward_range:
+ 339|             target_q = torch.clamp(target_q, min=0, max=1)  # Sparse rewards are in {0, 1}
+ 340| 
+ 341|         td_errors = None
+ 342| 
+ 343|         if self.critic.loss_cfg.type == "hl_gauss":
+ 344|             # Compute logits for current Q heads and average HL-Gauss loss across heads
+ 345|             q_per_head, logits_per_head = self.critic(obs["feat"], obs["observation.state"], action, return_logits=True)
+ 346|             K = logits_per_head.shape[0]
+ 347|             losses = [self.critic.hl_loss(logits_per_head[i], target_q) for i in range(K)]
+ 348|             critic_loss = torch.stack(losses).mean()
+ 349|         elif self.critic.loss_cfg.type == "c51":
+ 350|             # Compute logits for current Q heads and C51 distributional loss
+ 351|             q_per_head, logits_per_head = self.critic(obs["feat"], obs["observation.state"], action, return_logits=True)
+ 352| 
+ 353|             # Get next state distribution for C51 target computation
+ 354|             with torch.no_grad():
+ 355|                 _, next_logits = self.critic_target(
+ 356|                     next_obs["feat"], next_obs["observation.state"], next_action, return_logits=True
+ 357|                 )
+ 358|                 # Take min over random subset of heads for next distribution (configurable via min_q_heads)
+ 359|                 num_heads = min(self.critic.cfg.min_q_heads, next_logits.shape[0])
+ 360|                 idx = torch.randperm(next_logits.shape[0], device=next_logits.device)[:num_heads]
+ 361|                 next_logits_min = torch.min(next_logits.index_select(0, idx), dim=0).values
+ 362|                 next_distribution = torch.softmax(next_logits_min, dim=-1)
+ 363| 
+ 364|                 # Project the target distribution
+ 365|                 # The discount factor passed to this function is already discount = gamma * (1 - done)
+ 366|                 # For C51, we need to extract the done mask and gamma separately
+ 367|                 # We'll use a simple heuristic: if discount is 0, then done=1, otherwise done=0
+ 368|                 dones = (discount == 0.0).float()
+ 369|                 gamma = 0.99  # Assume standard gamma value
+ 370|                 target_distribution = self.critic.c51_loss.project_distribution(next_distribution, reward, dones, gamma)
+ 371| 
+ 372|             # Compute C51 loss for each head
+ 373|             K = logits_per_head.shape[0]
+ 374|             losses = [self.critic.c51_loss(logits_per_head[i], target_distribution) for i in range(K)]
+ 375|             critic_loss = torch.stack(losses).mean()
+ 376|         else:
+ 377|             q_all = self.critic(obs["feat"], obs["observation.state"], action).squeeze(-1)  # [K,B]
+ 378|             # Compute TD errors for prioritized experience replay (before taking mean)
+ 379|             td_errors = torch.abs(q_all - target_q.unsqueeze(0)).mean(dim=0)  # [B] - mean across heads
+ 380| 
+ 381|             # Apply importance sampling weights if provided (for prioritized experience replay)
+ 382|             if importance_weights is not None:
+ 383|                 # Weight the squared TD errors by importance sampling weights
+ 384|                 weighted_td_errors = td_errors**2 * importance_weights
+ 385|                 critic_loss = weighted_td_errors.mean()
+ 386|             else:
+ 387|                 # Mean squared error across heads and batch (uniform sampling)
+ 388|                 critic_loss = (td_errors**2).mean()
+ 389| 
+ 390|         metrics = {}
+ 391|         metrics["train/critic_qt"] = target_q.mean().item()
+ 392|         metrics["train/critic_loss"] = critic_loss.item()
+ 393|         # Store target_q for potential logging (calculated only when needed)
+ 394|         metrics["_target_q"] = target_q.detach().cpu()
+ 395|         # Store TD errors for prioritized experience replay
+ 396|         if td_errors is not None:
+ 397|             metrics["_td_errors"] = td_errors.detach().cpu()
+ 398|         # Log importance sampling weights for monitoring PER behavior
+ 399|         if importance_weights is not None:
+ 400|             metrics["train/importance_weights_mean"] = importance_weights.mean().item()
+ 401|             metrics["train/importance_weights_std"] = importance_weights.std().item()
+ 402|             metrics["train/importance_weights_min"] = importance_weights.min().item()
+ 403|             metrics["train/importance_weights_max"] = importance_weights.max().item()
+ 404| 
+ 405|         # Zero gradients
+ 406|         self.encoder_opt.zero_grad(set_to_none=True)
+ 407|         self.critic_opt.zero_grad(set_to_none=True)
+ 408| 
+ 409|         critic_loss.backward(retain_graph=True)
+ 410| 
+ 411|         # Gradient clipping
+ 412|         encoder_grad_norm = torch.nn.utils.clip_grad_norm_(self.encoders.parameters(), self.cfg.critic_grad_clip_norm)
+ 413|         critic_grad_norm = torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.cfg.critic_grad_clip_norm)
+ 414| 
+ 415|         # Store gradient norms for logging
+ 416|         metrics["train/encoder_grad_norm"] = encoder_grad_norm.item()
+ 417|         metrics["train/critic_grad_norm"] = critic_grad_norm.item()
+ 418| 
+ 419|         self.encoder_opt.step()
+ 420|         self.critic_opt.step()
+ 421| 
+ 422|         return metrics
+ 423| 
+ 424|     def _compute_actor_loss(self, obs: dict[str, torch.Tensor], stddev: float):
+ 425|         assert "feat" in obs, "safety check"
+ 426| 
+ 427|         action_pred: torch.Tensor = self._act_default(
+ 428|             obs=obs,
+ 429|             eval_mode=False,
+ 430|             # stddev=stddev,
+ 431|             # NOTE: This fix has not been fully verified yet.
+ 432|             stddev=0.0,
+ 433|             clip=self.cfg.stddev_clip,
+ 434|             use_target=False,
+ 435|         )
+ 436| 
+ 437|         # Add L2 regularization on action magnitude (before we add the residual action to the base)
+ 438|         action_l2_penalty = self.cfg.actor.action_l2_reg_weight * torch.mean(torch.sum(action_pred**2, dim=-1))
+ 439| 
+ 440|         if self.residual_actor:
+ 441|             # Create the full action by combining the base action and the residual action
+ 442|             # and clamp to the valid range [-1, 1] to match environment execution
+ 443|             combined_action = torch.clamp(obs["observation.base_action"] + action_pred, -1.0, 1.0)
+ 444|         else:
+ 445|             combined_action = action_pred
+ 446| 
+ 447|         q = self.critic.q_value_for_policy(obs["feat"], obs["observation.state"], combined_action)
+ 448|         actor_loss_base = -q.mean()
+ 449| 
+ 450|         actor_loss_total = actor_loss_base + action_l2_penalty
+ 451| 
+ 452|         return actor_loss_total, actor_loss_base, combined_action, action_pred, action_l2_penalty
+ 453| 
+ 454|     def _compute_actor_bc_loss(self, batch, *, backprop_encoder):
+ 455|         assert not self.residual_actor, "Not implemented"
+ 456|         obs: dict[str, torch.Tensor] = batch["obs"]
+ 457| 
+ 458|         assert "feat" not in obs, "safety check"
+ 459|         obs["feat"] = self._encode(obs, augment=True)
+ 460| 
+ 461|         if not backprop_encoder:
+ 462|             obs["feat"] = obs["feat"].detach()
+ 463| 
+ 464|         pred_action = self._act_default(
+ 465|             obs=obs,
+ 466|             eval_mode=False,
+ 467|             stddev=0,
+ 468|             clip=None,
+ 469|             use_target=False,
+ 470|         )
+ 471|         action: torch.Tensor = batch["action"]
+ 472|         loss = nn.functional.mse_loss(pred_action, action, reduction="none")
+ 473|         loss = loss.sum(1).mean(0)
+ 474|         return loss  # noqa: RET504
+ 475| 
+ 476|     def update_actor(self, obs: dict[str, torch.Tensor], stddev: float):
+ 477|         metrics = {}
+ 478| 
+ 479|         # Compute actor loss and get the actions used (single actor call)
+ 480|         (
+ 481|             actor_loss_total,
+ 482|             actor_loss_base,
+ 483|             combined_action,
+ 484|             action_pred,
+ 485|             action_l2_penalty,
+ 486|         ) = self._compute_actor_loss(obs, stddev)
+ 487| 
+ 488|         metrics["train/actor_loss_base"] = actor_loss_base.item()
+ 489|         metrics["train/actor_loss_total"] = actor_loss_total.item()
+ 490|         # Store residual actions for logging (the actual residual component we want to monitor)
+ 491|         metrics["_actions"] = action_pred.detach().cpu()
+ 492|         # Also store combined actions if needed for other purposes
+ 493|         metrics["_combined_actions"] = combined_action.detach().cpu()
+ 494| 
+ 495|         # Log L2 regularization penalty if applied
+ 496|         if self.cfg.actor.action_l2_reg_weight > 0:
+ 497|             metrics["train/actor_l2_penalty"] = action_l2_penalty.item()
+ 498| 
+ 499|         self.actor_opt.zero_grad(set_to_none=True)
+ 500|         actor_loss_total.backward()
+ 501| 
+ 502|         # Gradient clipping
+ 503|         actor_grad_norm = torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.cfg.actor_grad_clip_norm)
+ 504| 
+ 505|         # Store gradient norm for logging
+ 506|         metrics["train/actor_grad_norm"] = actor_grad_norm.item()
+ 507| 
+ 508|         self.actor_opt.step()
+ 509| 
+ 510|         return metrics
+ 511| 
+ 512|     def update_actor_rft(
+ 513|         self,
+ 514|         obs: dict[str, torch.Tensor],
+ 515|         stddev: float,
+ 516|         bc_batch,
+ 517|         ref_agent: QAgent,
+ 518|     ):
+ 519|         metrics = {}
+ 520| 
+ 521|         # Compute actor loss and get the actions used (single actor call)
+ 522|         (
+ 523|             actor_loss_total,
+ 524|             actor_loss_base,
+ 525|             combined_action,
+ 526|             action_pred,
+ 527|             action_l2_penalty,
+ 528|         ) = self._compute_actor_loss(obs, stddev)
+ 529| 
+ 530|         metrics["train/actor_loss_base"] = actor_loss_base.item()
+ 531|         metrics["train/actor_loss_total"] = actor_loss_total.item()
+ 532|         # Store residual actions for logging (the actual residual component we want to monitor)
+ 533|         metrics["_actions"] = action_pred.detach().cpu()
+ 534|         # Also store combined actions if needed for other purposes
+ 535|         metrics["_combined_actions"] = combined_action.detach().cpu()
+ 536| 
+ 537|         # Log L2 regularization penalty if applied
+ 538|         if self.cfg.actor.action_l2_reg_weight > 0:
+ 539|             metrics["train/actor_l2_penalty"] = action_l2_penalty.item()
+ 540| 
+ 541|         # Use config option to control whether BC loss updates encoder
+ 542|         bc_backprop_encoder = self.cfg.bc_backprop_encoder
+ 543|         bc_loss = self._compute_actor_bc_loss(bc_batch, backprop_encoder=bc_backprop_encoder)
+ 544|         assert actor_loss_total.size() == bc_loss.size()
+ 545| 
+ 546|         ratio = 1
+ 547|         if self.cfg.bc_loss_dynamic:
+ 548|             with torch.no_grad(), utils.eval_mode(self, ref_agent):
+ 549|                 assert ref_agent.cfg.act_method == "rl"
+ 550| 
+ 551|                 # temporarily change to rl since we want to regularize actor not hybrid
+ 552|                 act_method = self.cfg.act_method
+ 553|                 self.cfg.act_method = "rl"
+ 554| 
+ 555|                 ref_bc_obs = bc_batch.obs.copy()  # shallow copy
+ 556|                 ref_action = ref_agent.act(ref_bc_obs, eval_mode=True, cpu=False)
+ 557| 
+ 558|                 # we first get the ref_action and then pop the feature
+ 559|                 # then we get the curr_action so that the obs["feat"] is the current feature
+ 560|                 # which can be used for computing q-values
+ 561|                 bc_obs = bc_batch.obs
+ 562|                 curr_action = self.act(bc_obs, eval_mode=True, cpu=False)
+ 563| 
+ 564|                 curr_q = self.critic.q_value_for_policy(bc_obs["feat"], bc_obs["observation.state"], curr_action)
+ 565|                 ref_q = self.critic.q_value_for_policy(bc_obs["feat"], bc_obs["observation.state"], ref_action)
+ 566| 
+ 567|                 ratio = (ref_q > curr_q).float().mean().item()
+ 568| 
+ 569|                 # recover to original act_method
+ 570|                 self.cfg.act_method = act_method
+ 571| 
+ 572|         loss = actor_loss_total + (self.cfg.bc_loss_coef * ratio * bc_loss).mean()
+ 573|         self.actor_opt.zero_grad(set_to_none=True)
+ 574|         # Conditionally update encoder along with actor if BC loss should backprop
+ 575|         if bc_backprop_encoder:
+ 576|             self.encoder_opt.zero_grad(set_to_none=True)
+ 577| 
+ 578|         loss.backward()
+ 579| 
+ 580|         # Gradient clipping
+ 581|         metrics["train/actor_grad_norm"] = torch.nn.utils.clip_grad_norm_(
+ 582|             self.actor.parameters(), self.cfg.actor_grad_clip_norm
+ 583|         ).item()
+ 584| 
+ 585|         if bc_backprop_encoder:
+ 586|             metrics["train/encoder_grad_norm"] = torch.nn.utils.clip_grad_norm_(
+ 587|                 self.encoders.parameters(), self.cfg.actor_grad_clip_norm
+ 588|             ).item()
+ 589| 
+ 590|         if bc_backprop_encoder:
+ 591|             self.encoder_opt.step()
+ 592|         self.actor_opt.step()
+ 593| 
+ 594|         metrics["rft/bc_loss"] = bc_loss.mean().item()
+ 595|         metrics["rft/ratio"] = ratio
+ 596|         return metrics
+ 597| 
+ 598|     def update(
+ 599|         self,
+ 600|         batch,
+ 601|         stddev,
+ 602|         update_actor,
+ 603|         bc_batch=None,
+ 604|         ref_agent: QAgent | None = None,
+ 605|     ):
+ 606|         obs: dict[str, torch.Tensor] = batch["obs"]
+ 607|         action: torch.Tensor = batch["action"]
+ 608|         reward: torch.Tensor = batch[("next", "reward")]
+ 609|         discount: torch.Tensor = batch["gamma"]
+ 610|         next_nonterminal: torch.Tensor = batch["nonterminal"]
+ 611|         next_obs: dict[str, torch.Tensor] = batch[("next", "obs")]
+ 612| 
+ 613|         # To not bootstrap on terminal states we zero out the discount factor for terminal next states
+ 614|         effective_discount = discount * next_nonterminal
+ 615| 
+ 616|         obs["feat"] = self._encode(obs, augment=True)
+ 617| 
+ 618|         with torch.no_grad():
+ 619|             next_obs["feat"] = self._encode(next_obs, augment=True)
+ 620| 
+ 621|         metrics = {}
+ 622|         metrics["data/batch_R"] = reward.mean().item()
+ 623| 
+ 624|         # Extract importance sampling weights if available (for prioritized experience replay)
+ 625|         importance_weights = batch.get("_weight", None)
+ 626| 
+ 627|         critic_metric = self.update_critic(
+ 628|             obs=obs,
+ 629|             action=action,
+ 630|             reward=reward,
+ 631|             discount=effective_discount,
+ 632|             next_obs=next_obs,
+ 633|             stddev=stddev,
+ 634|             importance_weights=importance_weights,
+ 635|         )
+ 636|         utils.soft_update_params(self.critic, self.critic_target, self.cfg.critic_target_tau)
+ 637|         metrics.update(critic_metric)
+ 638| 
+ 639|         if not update_actor:
+ 640|             return metrics
+ 641| 
+ 642|         # NOTE: actor loss does not backprop into the encoder
+ 643|         obs["feat"] = obs["feat"].detach()
+ 644| 
+ 645|         if bc_batch is None:
+ 646|             actor_metric = self.update_actor(obs, stddev)
+ 647|         else:
+ 648|             assert ref_agent is not None
+ 649|             actor_metric = self.update_actor_rft(obs, stddev, bc_batch, ref_agent)
+ 650| 
+ 651|         utils.soft_update_params(self.actor, self.actor_target, self.cfg.critic_target_tau)
+ 652|         metrics.update(actor_metric)
+ 653| 
+ 654|         return metrics
+ 655| 
+ 656|     def step_lr_schedulers(self):
+ 657|         """Step the learning rate schedulers for warmup."""
+ 658|         if self.encoder_scheduler is not None:
+ 659|             self.encoder_scheduler.step()
+ 660|         if self.critic_scheduler is not None:
+ 661|             self.critic_scheduler.step()
+ 662|         if self.actor_scheduler is not None:
+ 663|             self.actor_scheduler.step()

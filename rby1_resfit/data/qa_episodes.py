@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from zipfile import BadZipFile
 
 import numpy as np
+import yaml
 
 from .validate_samples import validate_samples, validate_timing
 
@@ -21,6 +23,15 @@ JOINTS = [f"{arm}_arm_{i}" for arm in ("right", "left") for i in range(7)] + [
     "right_gripper_0",
     "left_gripper_0",
 ]
+
+
+CONFIG = Path(__file__).resolve().parents[1] / "configs/robot.yaml"
+
+
+def task_prompts(config: Path = CONFIG) -> tuple[str, frozenset[str]]:
+    """The final prompt and the earlier prompts that QA accepts and rewrites to it (ADR-042)."""
+    cfg = yaml.safe_load(Path(config).read_text())
+    return cfg["task_prompt"], frozenset(cfg.get("legacy_task_prompts") or ())
 
 
 def validate_episode(meta: dict, *, require_success: bool = True) -> None:
@@ -55,6 +66,7 @@ class Review:
     records: list[dict]
     approved: list[dict]
     excluded: dict[int, str]
+    episodes: dict[int, dict] = field(default_factory=dict)
 
     def summary(self) -> dict:
         return {
@@ -63,6 +75,9 @@ class Review:
             "accepted_frames": sum(m["num_frames"] for m in self.approved),
             "accepted_ids": [m["episode_index"] for m in self.approved],
             "excluded": self.excluded,
+            "task": self.approved[0]["task"] if self.approved else None,
+            "recorded_tasks": dict(Counter(m["recorded_task"] for m in self.approved)),
+            "episodes": self.episodes,
         }
 
 
@@ -104,6 +119,21 @@ def _load_v3(root: Path) -> tuple[dict, list[dict]]:
     return info, records
 
 
+def _task_index(root: Path, tasks: list) -> int:
+    """The episode's own task index: with more than one prompt in a dataset it is not 0 (D-05)."""
+    import pandas as pd
+
+    path = root / "meta/tasks.parquet"
+    if not path.is_file():
+        return 0
+    table = pd.read_parquet(path)
+    names = table["task"] if "task" in table.columns else table.index
+    found = [int(i) for name, i in zip(names, table["task_index"], strict=True) if [name] == list(tasks)]
+    if len(found) != 1:
+        raise ValueError("episode task missing from meta/tasks.parquet")
+    return found[0]
+
+
 def read_frames(root: Path, rec: dict):
     """Read by original ID. An approved episode may start midway through a shard."""
     import pyarrow.parquet as pq
@@ -117,7 +147,7 @@ def read_frames(root: Path, rec: dict):
         or not np.array_equal(frames["frame_index"], np.arange(n))
         or not np.array_equal(frames["index"], np.arange(n) + rec["dataset_from_index"])
         or not np.allclose(frames["timestamp"], np.arange(n) / 30, atol=1e-5, rtol=0)
-        or not np.all(np.asarray(frames["task_index"]) == 0)
+        or not np.all(np.asarray(frames["task_index"]) == _task_index(root, rec["tasks"]))
     ):
         raise ValueError("inconsistent parquet indices or timestamps")
     for key in ("observation.state", "action"):
@@ -134,10 +164,14 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
     )
     info, records = _load_v3(root)
     review = Review(info, records, [], {})
+    final, legacy = task_prompts()
     for rec in records:
         i = rec["episode_index"]
+        entry = review.episodes[i] = {"status": "excluded"}
         try:
             meta = json.loads((folder / f"episodes/episode_{i:06d}.json").read_text())
+            if isinstance(meta, dict):
+                entry.update(recorded_task=meta.get("original_task", meta.get("task")), task_order=meta.get("task_order"))
             validate_episode(meta)
             torque_file = f"torque/episode_{i:06d}.npz"
             if (
@@ -147,6 +181,12 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 or meta["torque_file"] != torque_file
             ):
                 raise ValueError("v3/sidecar mismatch")
+            if meta.get("task") != final and meta.get("task") not in legacy:
+                raise ValueError("task prompt is neither task_prompt nor a listed legacy prompt")
+            if meta["task"] != final and meta.get("task_order") != "final":
+                if meta.get("task_order") == "legacy":
+                    raise ValueError("recorded in the old task order (ADR-044)")
+                raise ValueError("legacy prompt: set task_order with edit_stage_meta --task-order final|legacy")
             frames = read_frames(root, rec)
             with np.load(folder / torque_file, allow_pickle=False) as z:
                 validate_samples(meta, z)
@@ -155,14 +195,16 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 state = np.asarray(frames["observation.state"].to_pylist())
                 if not np.allclose(z["position"][:, arms], state[:, :14], rtol=0, atol=1e-6):
                     raise ValueError("recorded arm positions do not match sidecar")
-            review.approved.append(meta)
+            recorded = meta.get("original_task", meta["task"])  # unify_task keeps the recorded prompt there
+            review.approved.append(dict(meta, task=final, recorded_task=recorded))
+            entry.update(status="accepted", prompt="final" if recorded == final else "unified to task_prompt")
         except (OSError, ValueError, KeyError, TypeError, BadZipFile, EOFError) as exc:
-            review.excluded[i] = str(exc)
+            review.excluded[i] = entry["reason"] = str(exc)
     return review
 
 
 def select_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> list[dict]:
-    """Return approved *original* metadata, in episode_index order."""
+    """Return approved original metadata, in episode_index order, with task set to the final prompt."""
     review = review_episodes(root, meta_dir=meta_dir)
     if not review.approved:
         raise ValueError(f"No eligible demonstrations: {review.excluded}")

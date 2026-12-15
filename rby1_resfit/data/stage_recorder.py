@@ -20,9 +20,17 @@ import numpy as np
 STATE_FIELDS = ("position", "velocity", "torque", "current", "gravity", "target_position")
 
 HELP = (
-    "[stage] 키: a=정렬 시작  u=정렬 표시 취소  1=성공 종료  0=실패 종료  f=실패 표시  n=메모(Enter로 끝)  "
-    "e=에피소드·리셋 종료  r=재녹화  q=녹화 중단  h=도움말"
+    "[stage] →/n=현재 구간 종료·리셋 단축  ←/r=재녹화  q=녹화 중단(Esc 단독은 무시)\n"
+    "[stage] a=포트 앞 정밀 정렬 시작  1=성공 종료  0=실패 종료"
 )
+
+# A bare Esc is ignored: over SSH an arrow key can arrive split, and its lone
+# ESC byte would otherwise stop the whole recording (N2). Only q stops it.
+CONTROLS = {
+    "right": "right", "n": "right",
+    "left": "left", "r": "left",
+    "q": "esc",
+}
 
 
 @dataclass
@@ -33,12 +41,10 @@ class EpisodeState:
     align_source: str | None = None
     align_key_time: float | None = None
     outcome: str = "unreviewed"
-    note: str = ""
     keys: list = field(default_factory=list)
     start_time: float | None = None
     last_frame_time: float = 0.0
     index: int | None = None
-    written: bool = False
 
     @property
     def success(self) -> bool:
@@ -79,10 +85,8 @@ class StageRecorder:
         self.events = {"exit_early": False, "rerecord_episode": False, "stop_recording": False}
         self._lock = threading.RLock()
         self._cur = EpisodeState()
-        self._last: EpisodeState | None = None
         self._resetting = False
         self._deadline: float | None = None
-        self._note_target: EpisodeState | None = None
         self.saved: list[int] = []
         self.missing_align: list[int] = []
 
@@ -133,16 +137,14 @@ class StageRecorder:
             if self._cur.frames:
                 self.say(f"[stage] 재녹화: 현재 에피소드 {self._cur.frames}프레임과 표시를 버린다")
             self._cur = EpisodeState()
-            self._note_target = None
 
     def begin_save(self, episode_index: int) -> EpisodeState:
         with self._lock:
             ep = self._cur
-            if self.events.get("stop_recording"):
+            if self.events.get("stop_recording") and not self._kept(ep):
                 ep.outcome = "aborted"
             ep.index = episode_index
             self._cur = EpisodeState()
-            self._last = ep
             return ep
 
     def finish_save(self, ep: EpisodeState, buffer_size: int | None) -> None:
@@ -152,7 +154,6 @@ class StageRecorder:
                 self.say(f"[stage] 경고: lerobot 버퍼 {buffer_size}프레임 != 래퍼 집계 {ep.frames}프레임")
             self._write_torque(ep)
             self._write_episode_json(ep)
-            ep.written = True
             self.saved.append(ep.index)
             if self.mode == "full" and ep.align_frame is None:
                 self.missing_align.append(ep.index)
@@ -174,7 +175,7 @@ class StageRecorder:
             "outcome": ep.outcome,
             "robot_model": getattr(self.robot, "_resolved_model", None),
             "robot_version": getattr(self.robot, "_resolved_version", None),
-            "note": ep.note,
+            "note": "",  # Filled during offline review with edit_stage_meta.
             "demo_type": self.mode,
             "align_start_source": ep.align_source,
             "align_key_wall_time": ep.align_key_time,
@@ -220,33 +221,29 @@ class StageRecorder:
             and now - self._cur.last_frame_time < self.active_window_s
         )
 
-    def _mark_target(self) -> EpisodeState | None:
-        if self._cur.frames > 0:
-            return self._cur
-        return self._last
-
-    def _rewrite_if_written(self, ep: EpisodeState) -> None:
-        if ep.written:
-            self._write_episode_json(ep)
+    def _kept(self, ep: EpisodeState) -> bool:
+        return self._resetting and ep.outcome in ("success", "failure", "timeout")
 
     def on_key(self, ch: str) -> None:
         now = time.time()
         with self._lock:
-            if self._note_target is not None and ch != "q":
-                self._note_char(ch)
+            control = CONTROLS.get(ch.lower())
+            if control is None and ch not in ("a", "0", "1"):
                 return
-            if ch not in ("a", "u", "0", "1", "f", "e", "r", "q", "h", "n"):
-                return
-            if self._cur.outcome == "success" and ch in ("1", "a", "u"):
+            if control == "esc":
+                ch = "q"  # the abort marker understood by QA and edit_stage_meta
+                if self._kept(self._cur):
+                    # Pressed in the reset after a verdict: end the session, keep the saved demo's verdict.
+                    from lerobot.utils.keyboard_input import apply_recording_control
+
+                    apply_recording_control(control, self.events)
+                    return
+            if self._cur.outcome == "success" and ch in ("1", "a"):
                 return
             self._cur.keys.append({"key": ch, "wall_time": now, "frame": self._cur.frames - 1})
             if ch == "a":
                 self._key_align(now)
-            elif ch == "u":
-                if self.mode == "full" and self._recording(now) and self._cur.align_source == "key":
-                    self._cur.align_frame = self._cur.align_source = self._cur.align_key_time = None
-                    self.say("[stage] 정렬 시작 표시를 취소했다")
-            elif ch in ("1", "0", "f"):
+            elif ch in ("1", "0"):
                 ep = self._cur
                 if not self._recording(now) or ep.outcome in ("timeout", "aborted"):
                     self.say("[stage] 녹화 중인 에피소드가 없다. 저장한 에피소드는 검수 도구로 수정한다")
@@ -261,32 +258,14 @@ class StageRecorder:
                     ep.outcome = "success"
                 else:
                     ep.outcome = "failure"
-                if ch != "f":
-                    self.events["exit_early"] = True
-                self.say(f"[stage] 현재 에피소드 outcome={ep.outcome}")
-            elif ch == "n":
-                ep = self._mark_target()
-                if ep is None:
-                    self.say("[stage] 메모할 에피소드가 없다")
-                    return
-                self._note_target = ep
-                ep.note = ""
-                sys.stdout.write("\r\n[stage] 메모 입력 후 Enter: ")
-                sys.stdout.flush()
-            elif ch in ("e", "r", "q"):
-                if ch == "q":
-                    self._cur.outcome = "aborted"
-                    self._note_target = None
-                if ch == "r":
-                    self.events["rerecord_episode"] = True
-                if ch == "q":
-                    self.events["stop_recording"] = True
                 self.events["exit_early"] = True
-                self.say(
-                    {"e": "[stage] 종료(→)", "r": "[stage] 재녹화(←)", "q": "[stage] 녹화 중단(ESC)"}[ch]
-                )
-            elif ch == "h":
-                self.say(HELP)
+                self.say(f"[stage] 현재 에피소드 outcome={ep.outcome}")
+            elif control is not None:
+                from lerobot.utils.keyboard_input import apply_recording_control
+
+                if control == "esc":
+                    self._cur.outcome = "aborted"
+                apply_recording_control(control, self.events)
 
     def _key_align(self, now: float) -> None:
         if self.mode == "align_only":
@@ -305,21 +284,6 @@ class StageRecorder:
             self.say(f"[stage] 정렬 시작을 덮어쓴다: {ep.align_frame} → {frame}")
         ep.align_frame, ep.align_source, ep.align_key_time = frame, "key", now
         self.say(f"[stage] 정렬 시작 = 프레임 {frame} ({frame / self.fps:.2f} s)")
-
-    def _note_char(self, ch: str) -> None:
-        ep = self._note_target
-        if ch in ("\r", "\n"):
-            self._note_target = None
-            self._rewrite_if_written(ep)
-            self.say(f"[stage] 메모 저장: {ep.note!r}")
-        elif ch in ("\x7f", "\b"):
-            ep.note = ep.note[:-1]
-            sys.stdout.write("\b \b")
-            sys.stdout.flush()
-        elif ch.isprintable():
-            ep.note += ch
-            sys.stdout.write(ch)
-            sys.stdout.flush()
 
     def summary(self) -> str:
         lines = [f"[stage] 이번 세션 저장 에피소드: {self.saved}"]

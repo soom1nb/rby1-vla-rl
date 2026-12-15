@@ -10,26 +10,27 @@
 
 | 모드 | 로봇 연결 | 명령 전송 | 용도 | 실행 주체 |
 |---|---|---|---|---|
-| `mock` | 없음. 녹화 데이터셋 재생 또는 합성 관측 | 안 함 | 파이프라인, 지연, 로깅, 녹화 래퍼 검증(ADR-010) | Claude 직접 실행 가능(ADR-024) |
-| `dry` | 연결, 관측만 읽음 | 안 함(계산하고 로그만 남김) | 실관측으로 안전 검사 검증 | **사용자**(ADR-024) |
+| `mock` | 없음. 녹화 데이터셋 재생 또는 합성 관측, 로봇·리더암·π0.5·learner 대역 | 안 함(대역에만 보냄) | 파이프라인, 지연, 로깅, 녹화 래퍼 검증(ADR-010). 실행기 사슬의 첫 단계(ADR-039) | Claude 직접 실행 가능(ADR-024) |
+| `dry` | 연결(`--real` 필수), 관측만 읽음 | 안 함(계산하고 로그만 남김) | 실관측으로 안전 검사 검증 | **사용자**(ADR-024) |
 | `base_only` | 연결 | a_base만 | π0.5 단독 평가 | **사용자** |
 | `real` | 연결 | a_base + residual | RL, A/B | **사용자** |
 
-- 실로봇 전송에는 **CLI `--real` 플래그와 `configs/robot.yaml`의 `executor.allow_real: true`가 모두** 필요하다. 기본값은 `false`다.
+- 로봇에 접속하는 모든 단계(dry 포함)에는 **CLI `--real` 플래그와 `configs/robot.yaml`의 `executor.allow_real: true`가 모두** 필요하다. 기본값은 `false`다. dry도 접속하면 서보가 켜지고 그리퍼가 호밍하기 때문이다(ADR-039).
 - 안전 값은 `configs/safety.yaml`에 있다(로더 `safety/config.py`). null(= [결정 필요])이 하나라도 있으면 실행기는 시작하지 않는다. 명령을 보내는 단계는 `approved_by`, `approved_date`도 있어야 한다. 실행기는 시작할 때 값의 해시(digest)를 출력하고 모든 기록에 남긴다.
 
 **실행기 단계 강제** (`python -m rby1_resfit.executor.robot_run <단계>`)
 
-| 단계 | 앞 단계 | 명령 | 통과 기준 |
+| 단계 | 앞 단계 | 명령 | 통과 기준(`safety.yaml` `stages`, ADR-041) |
 |---|---|---|---|
-| `dry` | – | 안 함 | 30 s 동안 시스템 오류 0, 토크·전류 거부 0, 관측 나이 p99 < max_age, π0.5 정지 < max_pause, `s` 입력 확인 |
-| `base_only` | dry | a_base만 | 유효 시도(0/1) N회(기본 10), F8 0, 시스템 오류 0 |
-| `zero` | base_only | a_base + 학습 전 actor(출력 0) | 위 기준 + 최대 \|a_exec − a_base\| < 1e-6(기본 10회, `docs/11` 12/18) |
-| `train` / `eval` / `ab` | zero | a_base + residual | 통과 판정 없음(기록만) |
+| `mock` | – | 대역에만 | 같은 코드로 base_only·zero·train·eval·full·ab를 대역으로 한 번씩 통과 |
+| `dry` | mock | 안 함 | `dry_seconds`(30 s) 동안 시스템 오류 0, 토크·전류 거부 0, 관측 나이 p99 < max_age, π0.5 정지 < max_pause, `s` 입력 확인 |
+| `base_only` | dry | a_base만 | 유효 시도(0/1) `base_only_attempts`회(10), F8 0, 시스템 오류 0 |
+| `zero` | base_only | a_base + 학습 전 actor(출력 0) | 위 기준 + 모든 스텝 a_exec == a_base(`zero_attempts`회, 10). 0이 아닌 제안은 전송 전에 거부 |
+| `train` / `eval` / `ab` / `full` | zero | a_base + residual(`full`은 재파지 게이트 뒤부터) | 통과 판정 없음(기록만) |
 
-- "앞 단계 통과"는 `runs/stage_log.jsonl`에 같은 safety digest, 같은 포트 보정 id, 같은 π0.5 체크포인트 id, 같은 mock 여부의 통과 기록이 있다는 뜻이다. 셋 중 하나라도 바뀌면 `dry`부터 다시 쌓는다. mock 기록은 실장비 단계를 열지 않는다.
+- "앞 단계 통과"는 `runs/stage_log.jsonl`에 같은 키의 완료된 통과 기록이 있고, 그 증거 파일의 sha256이 그대로이며, 증거가 위 기준을 다시 만족한다는 뜻이다. 키는 코드(git 커밋과 `rby1_resfit` 변경 해시), safety digest, 포트 보정 id, π0.5 체크포인트 id, init.pt sha256, mock 여부다. `mock` 통과는 코드로만 묶인다. 하나라도 바뀌면 그 단계부터 다시 쌓는다. 사슬 단계를 다시 시작하면 그 뒤 통과가 취소된다. 기준은 CLI로 낮출 수 없다(ADR-039).
 - dry는 접속할 때 그리퍼가 호밍해 커넥터를 쥔 정렬 시작 자세를 만들 수 없다. 그래서 작업공간, step, 속도 거부는 기록만 하고 통과를 막지 않는다. 자세와 무관한 토크·전류 거부만 막는다.
-- 보정을 켠 **전체 작업** 실시간 실행은 12/22 이후로 미룬다. 지금 실행기는 정렬~삽입 구간만 다룬다.
+- 보정을 켠 **전체 작업**은 `robot_run full`이 같은 동기 실행기로 돌린다. residual은 재파지(왼손 → 오른손 → 왼손) 뒤 정렬 규칙이 켜진 스텝부터 더한다(ADR-035, ADR-043).
 - 로봇에 접속하는 모든 실행(위 `dry` 이하, 녹화, 텔레옵)은 Claude가 명령만 제시하고 사용자가 실행한다(ADR-024).
 - 제어 모드는 시연과 실행 모두 **position 모드**다(`use_impedance=false`, `LRR/config_rby1.py:152`, ADR-022).
 
@@ -56,19 +57,20 @@
 
 | 수단 | 내용 | 근거 |
 |---|---|---|
-| **EMO(E-stop)** | 원격형을 보조자가 손에 들고 대기한다. 전원을 차단한다. deadman 장치는 쓰지 않는다(Q10, ADR-027) | https://rainbowrobotics.github.io/rby1-dev/getting-started/estop-basics.html |
+| **EMO(E-stop)** | 원격형을 보조자가 손에 들고 대기한다. 전원을 차단한다. deadman 장치는 쓰지 않는다(Q10, ADR-034) | https://rainbowrobotics.github.io/rby1-dev/getting-started/estop-basics.html |
 | 운영자 키 | `s`: 즉시 소프트웨어 정지. 진행 중 시도는 F8(보상 0). F8은 운영자가 다른 판정이나 `x`로 바꿀 수 없다 | `docs/09` §1 |
 | 안전 모듈 | §1의 "정지" 항목. 첫 명령 이후의 한계 위반과 운영자 정지(`s`)는 F8(보상 0)로 저장한다. 관측 지연, 추론 시간 초과, watchdog 상실은 시스템 오류라 저장하지 않는다(`x`) | `safety/checks.py` `Rejected`/`SystemFault` |
 
-**소프트웨어 정지 절차** [구현함. 로봇 동작 확인 전]
+**소프트웨어 정지 절차** (ADR-036) [구현함. 로봇에서 정지 경로 전체는 아직 돌리지 않음]
 1. 새 정책 명령을 끊는다(π0.5, residual 모두).
-2. 측정 관절 q_meas를 목표로 하는 관절 명령을 한 번 보낸다(`HoldRby1.hold_here`). `minimum_time`과 hold는 safety.yaml `hold.stop_minimum_time_s`, `hold.stop_hold_time_s`(기본안 0.5 s, 5 s)다.
-3. 그리퍼 명령은 유지한다. 커넥터를 놓지 않는다. 다시 명령할 때도 마지막으로 **명령한** 그리퍼 값을 쓴다(측정값을 다시 명령하면 쥔 힘이 풀린다).
-4. 에피소드를 F8로 종료하고, 운영자 입력을 기다린다.
-5. 대기 중에는 같은 정지 목표를 `stop_hold_time_s / 2`마다 다시 보낸다. 다시 잰 자세를 보내지 않는다. 중력으로 처진 만큼 목표가 계속 내려가기 때문이다.
+2. 명령 스트림을 취소하고 `cancel_control()`을 한 번 부른다(`HoldRby1.cancel`, `rby1_resfit/robot/hold_rby1.py:133`). 반환값이 False면 시스템 오류로 처리한다. 주기적으로 다시 보내는 정지 명령은 없다.
+3. 그리퍼 명령은 바꾸지 않는다. 그리퍼는 별도 Dynamixel 경로라 `cancel_control`이 그리퍼 목표를 바꾸지 않는다 [추정: `rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/rby1.py:373-378`].
+4. 시도 중이면 첫 명령 이후 F8(보상 0)로 저장하고, 운영자 입력을 기다린다. 다음 명령은 새 command stream으로 보낸다.
+5. 독립 watchdog(ADR-037)은 자기 SDK 연결로 같은 `cancel_control`을 부른다.
 
-- **`Rby1.disconnect()`는 정지 절차로 쓰지 않는다.** control manager를 끄고 tool flange 전압을 0으로 내린다(`LRR/rby1.py:389-392`). 그러면 그리퍼 전원이 끊겨 커넥터가 떨어질 수 있다. [추정]
-- SDK의 `cancel_control`(`SDK/python/robot.cpp:1063`)과 `StopCommandBuilder`(`SDK/python/robot_command_builder.cpp:1349`)가 실제로 어떻게 동작하는지(제자리 유지인지, 힘 빠짐인지)는 문서에 없다. [미확인] → §3 시험으로 확인한다.
+- `cancel_control` 이후 팔 힘이 빠지지 않는다. [확인됨: 사용자, 2026-12-15] `cancel_control`은 bool을 돌려준다(`rby1-sdk/include/rby1-sdk/robot.h:329`, `rby1-sdk/src/robot.cpp:1063`).
+- **`Rby1.disconnect()`는 정지 절차로 쓰지 않는다.** control manager를 끄고 tool flange 전압을 0으로 내린다(`rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/rby1.py:409-413`). 그러면 그리퍼 전원이 끊겨 커넥터가 떨어질 수 있다. [추정] 실행기 코드에는 disconnect 호출이 없다(`python -m rby1_resfit.e2e 10`이 정적·동적으로 확인한다).
+- `StopCommandBuilder`(`SDK/python/robot_command_builder.cpp:1349`)는 쓰지 않는다.
 
 ## 3. 명령 유지 시간(hold) ~1 s와 만료 동작
 
@@ -89,10 +91,10 @@
 | 시험 | 팔 동작 | control manager 상태 | 그리퍼 | 날짜 |
 |---|---|---|---|---|
 | hold 만료 | [미확인] | [미확인] | [미확인] | – |
-| `cancel_control` | [미확인] | [미확인] | [미확인] | – |
+| `cancel_control` | 자세 유지, 힘 빠지지 않음 [확인됨: 사용자] | [미확인] | [미확인] | 2026-12-15 |
 | `StopCommandBuilder` | [미확인] | [미확인] | [미확인] | – |
 
-- 만료 후 팔이 처지는 것으로 나오면: hold를 늘린다(예: 2 s). 정지 절차에서 항상 "제자리 hold 명령"을 먼저 보낸다. 이 내용을 ADR-009에 덧붙인다.
+- 정지는 `cancel_control`이라 hold 만료에 기대지 않는다. hold 만료 시험은 실행기가 멈춰 명령이 끊긴 경우의 거동을 확인하기 위한 것이다. 만료 후 팔이 처지는 것으로 나오면 hold를 늘리는 대신 watchdog의 heartbeat 정지(`cancel_control`)가 먼저 일어나는지 확인하고 ADR-009에 덧붙인다.
 
 ## 4. 힘 보호 3중 구조 (position 모드, F/T 없음: ADR-012, ADR-022)
 
@@ -167,3 +169,11 @@ position 모드는 접촉해도 순응하지 않는다. 목표 위치가 막힌 
 | 2026-12-14 | control_hold_time | 600 s → 약 1 s(조건: > 최대 정지 시간) | 동기 실행기 정지 시 장시간 목표 유지 방지 | 사용자 승인(Step B) |
 | 2026-12-14 | 제어 모드 | (미정) → position 모드 | 임피던스는 자유공간 흔들림이 큼 | 사용자(ADR-022) |
 | 2026-12-14 | `configs/safety.yaml` 신설 | – → 모든 값 null([결정 필요]) | 실행기 한계값을 한 파일로 모음. 값은 아직 없음 | 값 승인 전(Q9, Q15) |
+| 2026-12-15 | `safety.yaml` `hold.hold_time_s` | null(승인 후 입력, (0, 2] 허용) → **1.0 고정**(로더가 1.0만 허용) | 사양 확정값. 정지는 `cancel_control`이라 정지용 hold 값(`stop_minimum_time_s`, `stop_hold_time_s`)은 없앴다(ADR-036, ADR-041) | 사용자(통합 Q7) |
+| 2026-12-15 | `safety.yaml` `stages` | CLI 인자(`--seconds`, `--attempts`, 하한 없음) → `safety.yaml`: dry 30 s, base_only 유효 10회, zero 유효 10회. CLI로 바꿀 수 없다 | 단계 강제 우회 방지(ADR-039, ADR-041) | 사용자(통합 Q8) |
+| 2026-12-15 | `safety.yaml` `reset` | 후퇴 속도(m/s)·`move_to_ready_pose` minimum_time → `retreat_m`, `max_joint_speed_rad_s`, `ready_q`(7+7). 값은 모두 null([결정 필요]) | 리셋은 저속 관절공간 이동만, 스텝마다 리셋 검사(ADR-038) | 사용자(통합 Q4). 값은 미승인 |
+| 2026-12-15 | `rl.yaml` `target_noise`, `exploration_noise` | 0.25 → 0.5(action_scale 대비 비율, 한 값을 같이 씀) | 공식 σ 0.05를 우리 단위로 환산(S-10). 탐색 noise는 실제 명령에 들어가지만 residual은 ±action_scale로 잘린다(`learner.py:344`). F8이 잦으면 0.25로 되돌린다(ADR-048) | 사용자(2026-12-15) |
+| 2026-12-15 | `rl.yaml` `noise_clip` | 1.5 → 3.0(action_scale 대비 비율) | 공식 `stddev_clip 0.3`을 우리 단위로 환산(0.3 / 공식 action_scale 0.1). learner 내부 target smoothing에만 쓰고 로봇 명령에는 영향이 없다(`docs/07` §5, ADR-047) | 사용자(Step 4 결정) |
+| 2026-12-15 | `safety.yaml` `stages` 하한 | 하한 없음 → dry 30 s, base_only 10회, zero 10회 미만이면 시작 거부(`STAGE_FLOORS`) | 현재 값을 최소로 고정(ADR-047) | 사용자(Step 4 결정) |
+| 2026-12-15 | `safety.yaml` `reset.teleop_step_rad` 신설 | 리더암 스텝 검사에 `limits.step` 사용 → 별도 값(7+7). null([결정 필요]), `limits.step`이 상한 | 첫 비교가 측정 관절값이라 측정 잡음을 넣은 값이 필요하다(ADR-047) | 사용자(Step 4 결정). 값은 미승인 |
+| 2026-12-15 | `safety.yaml` `full_task` 신설 | 전체 작업 박스·max_steps가 정렬 구간 값과 같음 → 별도 값. null이면 full 단계 시작 거부 | 값은 `pilot_report --port`의 8번 항목이 시연에서 계산한다(ADR-047) | 사용자(Step 4 결정). 값은 미승인 |

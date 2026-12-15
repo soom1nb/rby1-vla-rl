@@ -11,3 +11,5 @@ export HF_HOME="$work/hf" XDG_CACHE_HOME="$work/cache"
 echo "Test output $work"
 python -m unittest discover -s rby1_resfit/tests -v
 python -m rby1_resfit.executor.run smoke --output "$work/smoke"
+# Completion criteria 1-10 (mock, no robot): docs/merge/verify_result.md
+python -m rby1_resfit.e2e all --work "$work/e2e" --report docs/merge/verify_result.md

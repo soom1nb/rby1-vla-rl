@@ -1,0 +1,54 @@
+# 원본: rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/command_builders.py 줄 30-45, 225-260 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+  30|     RIGHT_ARM_Q_MIN,
+  31|     TORSO_DOF,
+  32| )
+  33| 
+  34| # Stiffness / torque-limit arrays are laid out as
+  35| # [torso (6) | right arm (7) | left arm (7)].
+  36| _RIGHT_ARM_SLICE = slice(TORSO_DOF, TORSO_DOF + ARM_DOF)          # 6:13
+  37| _LEFT_ARM_SLICE = slice(TORSO_DOF + ARM_DOF, TORSO_DOF + 2 * ARM_DOF)  # 13:20
+  38| 
+  39| # Joint commands keep holding for this long (seconds) if the stream stalls.
+  40| _CONTROL_HOLD_TIME = 600.0
+  41| 
+  42| 
+  43| # ---------------------------------------------------------------------------
+  44| # EE (Cartesian impedance) targets
+  45| # ---------------------------------------------------------------------------
+....| (생략)
+ 225| def build_limb_command(
+ 226|     rby: Any,
+ 227|     *,
+ 228|     position: np.ndarray,
+ 229|     velocity_limit: np.ndarray,
+ 230|     acceleration_limit: np.ndarray,
+ 231|     minimum_time: float,
+ 232|     use_impedance: bool,
+ 233|     stiffness: Any = None,
+ 234|     torque_limit: Any = None,
+ 235|     hold_time: float = _CONTROL_HOLD_TIME,
+ 236| ) -> Any:
+ 237|     """Build a single-limb joint command (impedance or plain position)."""
+ 238|     header = rby.CommandHeaderBuilder().set_control_hold_time(hold_time)
+ 239|     if use_impedance:
+ 240|         return (
+ 241|             rby.JointImpedanceControlCommandBuilder()
+ 242|             .set_command_header(header)
+ 243|             .set_minimum_time(minimum_time)
+ 244|             .set_position(position)
+ 245|             .set_velocity_limit(velocity_limit)
+ 246|             .set_acceleration_limit(acceleration_limit)
+ 247|             .set_stiffness(stiffness)
+ 248|             .set_torque_limit(torque_limit)
+ 249|         )
+ 250|     return (
+ 251|         rby.JointPositionCommandBuilder()
+ 252|         .set_command_header(header)
+ 253|         .set_minimum_time(minimum_time)
+ 254|         .set_position(position)
+ 255|         .set_velocity_limit(velocity_limit)
+ 256|         .set_acceleration_limit(acceleration_limit)
+ 257|     )
+ 258| 
+ 259| 
+ 260| def build_body_command(

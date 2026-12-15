@@ -1,0 +1,332 @@
+rby1_resfit rby1_resfit/__init__.py
+lerobot third_party/lerobot/src/lerobot/__init__.py
+lerobot_robot_rby1 rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/__init__.py
+lerobot_teleoperator_rby1 rby1-lerobot/lerobot-teleoperator-rby1/lerobot_teleoperator_rby1/__init__.py
+lerobot_async_inference rby1-lerobot/lerobot-async-rby1/lerobot_async_inference/__init__.py
+Test output /tmp/tmp.gu6hhUyc7a
+test_missing_stamp_refuses (crossval_gemini.test_env_inputs.CameraTime.test_missing_stamp_refuses) ... ok
+test_oldest_frame_in_executor_clock (crossval_gemini.test_env_inputs.CameraTime.test_oldest_frame_in_executor_clock) ... ok
+test_function_and_arrow_keys_send_nothing (crossval_gemini.test_env_inputs.EscapeSequences.test_function_and_arrow_keys_send_nothing) ... ok
+test_plain_keys_and_alt_keys_pass (crossval_gemini.test_env_inputs.EscapeSequences.test_plain_keys_and_alt_keys_pass) ... ok
+test_missing_threshold_refuses (crossval_gemini.test_env_inputs.GripThreshold.test_missing_threshold_refuses) ... ok
+test_threshold_is_gate_close (crossval_gemini.test_env_inputs.GripThreshold.test_threshold_is_gate_close) ... ok
+test_send_failed_by_a_watchdog_stop_is_f8 (crossval_gemini.test_env_inputs.SendRace.test_send_failed_by_a_watchdog_stop_is_f8) ... ok
+test_send_failure_without_a_stop_stays_a_fault (crossval_gemini.test_env_inputs.SendRace.test_send_failure_without_a_stop_stays_a_fault) ... ok
+test_export_full_refuses_mixed_setups (crossval_gemini.test_evaluation_records.EvaluationRecords.test_export_full_refuses_mixed_setups) ... ok
+test_residual_success_without_a_gate_start_is_scored (crossval_gemini.test_evaluation_records.EvaluationRecords.test_residual_success_without_a_gate_start_is_scored) ... ok
+test_start_errors_stay_json_when_the_deviation_is_not_finite (crossval_gemini.test_evaluation_records.EvaluationRecords.test_start_errors_stay_json_when_the_deviation_is_not_finite) ... ok
+test_receive_timeout_holds_while_the_snapshot_copy_fails (crossval_gemini.test_learner_io.LearnerIO.test_receive_timeout_holds_while_the_snapshot_copy_fails) ... ok
+test_rsync_ssh_does_not_prompt_or_hang_on_connect (crossval_gemini.test_learner_io.LearnerIO.test_rsync_ssh_does_not_prompt_or_hang_on_connect) ... ok
+test_train_refuses_leftover_intermediate_checkpoints (crossval_gemini.test_learner_io.LearnerIO.test_train_refuses_leftover_intermediate_checkpoints) ... ok
+test_a_dropped_executor_robot_is_never_disconnected (crossval_gemini.test_no_disconnect.GarbageCollection.test_a_dropped_executor_robot_is_never_disconnected) ... ok
+test_box_covers_whole_episodes_and_steps_use_p95 (crossval_gemini.test_offline_tools.FullTaskBox.test_box_covers_whole_episodes_and_steps_use_p95) ... ok
+test_full_task_needs_every_value (crossval_gemini.test_offline_tools.SafetySections.test_full_task_needs_every_value) ... ok
+test_stage_floors (crossval_gemini.test_offline_tools.SafetySections.test_stage_floors) ... ok
+test_teleop_step_is_its_own_positive_value (crossval_gemini.test_offline_tools.SafetySections.test_teleop_step_is_its_own_positive_value) ... ok
+test_copy_has_one_prompt_and_the_source_is_untouched (crossval_gemini.test_offline_tools.UnifyTask.test_copy_has_one_prompt_and_the_source_is_untouched) ... ok
+test_prompt_mismatch_and_existing_output_are_refused (crossval_gemini.test_offline_tools.UnifyTask.test_prompt_mismatch_and_existing_output_are_refused) ... ok
+test_one_lucky_episode_does_not_beat_a_long_record (crossval_gemini.test_offline_tools.WilsonRanking.test_one_lucky_episode_does_not_beat_a_long_record) ... ok
+test_unconfirmed_watchdog_stop_fails_dry (crossval_gemini.test_operator_paths.DryVerdict.test_unconfirmed_watchdog_stop_fails_dry) ... ok
+test_failures_are_reported_not_raised (crossval_gemini.test_operator_paths.HaltDisarm.test_failures_are_reported_not_raised) ... ok
+test_success_returns_none (crossval_gemini.test_operator_paths.HaltDisarm.test_success_returns_none) ... ok
+test_actor_check_and_empty_gripper_question_come_before_connect (crossval_gemini.test_operator_paths.PreConnectOrder.test_actor_check_and_empty_gripper_question_come_before_connect) ... ok
+test_blocking_reasons_are_the_raised_constants (crossval_gemini.test_operator_paths.SharedReasons.test_blocking_reasons_are_the_raised_constants) ... ok
+test_a_different_or_changing_task_index_is_refused (crossval_gemini.test_qa_task_index.QATaskIndex.test_a_different_or_changing_task_index_is_refused) ... ok
+test_the_episode_task_index_is_accepted (crossval_gemini.test_qa_task_index.QATaskIndex.test_the_episode_task_index_is_accepted) ... ok
+test_all_null_full_task_loads_as_none (crossval_gemini.test_recheck2_refutations.S01NullFullTask.test_all_null_full_task_loads_as_none) ... ok
+test_a_failed_close_still_clears_the_watchdog (crossval_gemini.test_recheck2_refutations.S02Disarm.test_a_failed_close_still_clears_the_watchdog) ... ok
+test_step_is_capped_by_limits_step (crossval_gemini.test_recheck2_refutations.S03TeleopStepCap.test_step_is_capped_by_limits_step) ... ok
+test_status_is_set_before_cancel_control (crossval_gemini.test_recheck2_refutations.S05StopOrder.test_status_is_set_before_cancel_control) ... ok
+test_escape_before_a_verdict_still_aborts (crossval_gemini.test_recording_outcome.RecordingOutcome.test_escape_before_a_verdict_still_aborts) ... ok
+test_escape_in_the_reset_keeps_a_decided_outcome (crossval_gemini.test_recording_outcome.RecordingOutcome.test_escape_in_the_reset_keeps_a_decided_outcome) ... ok
+test_bare_off_disables_the_empty_check (crossval_gemini.test_safety_file.SafetyFile.test_bare_off_disables_the_empty_check) ... ok
+test_limit_signs_and_order_are_already_checked (crossval_gemini.test_safety_file.SafetyFile.test_limit_signs_and_order_are_already_checked) ... ok
+test_placeholder_approvals_are_refused (crossval_gemini.test_safety_file.SafetyFile.test_placeholder_approvals_are_refused) ... ok
+test_rotation_axes_are_distinct_xyz_indices (crossval_gemini.test_safety_file.SafetyFile.test_rotation_axes_are_distinct_xyz_indices) ... ok
+test_close_kills_a_monitor_that_ignores_terminate (crossval_gemini.test_watchdog_order.WatchdogOrder.test_close_kills_a_monitor_that_ignores_terminate) ... ok
+test_confirmed_stop_after_monitor_exit_is_rejected_not_fault (crossval_gemini.test_watchdog_order.WatchdogOrder.test_confirmed_stop_after_monitor_exit_is_rejected_not_fault) ... ok
+test_failed_stop_or_silent_exit_is_a_fault (crossval_gemini.test_watchdog_order.WatchdogOrder.test_failed_stop_or_silent_exit_is_a_fault) ... ok
+test_interrupt_is_rejected_even_with_a_dead_child (crossval_gemini.test_watchdog_order.WatchdogOrder.test_interrupt_is_rejected_even_with_a_dead_child) ... ok
+test_full_task_grouping_and_stage_denominators (test_ab.EvaluationTests.test_full_task_grouping_and_stage_denominators) ... ok
+test_invalid_records_and_no_evaluable_pairs (test_ab.EvaluationTests.test_invalid_records_and_no_evaluable_pairs) ... ok
+test_order_and_identity_independently_randomized_and_private (test_ab.EvaluationTests.test_order_and_identity_independently_randomized_and_private) ... ok
+test_rejects_training_overlap (test_ab.EvaluationTests.test_rejects_training_overlap) ... ok
+test_results_are_required_before_unblinding (test_ab.EvaluationTests.test_results_are_required_before_unblinding) ... ok
+test_valid_trials_and_complete_pairs_have_separate_denominators (test_ab.EvaluationTests.test_valid_trials_and_complete_pairs_have_separate_denominators) ... ok
+test_bad_remote_result_and_next_timestep (test_async.AsyncTests.test_bad_remote_result_and_next_timestep) ... ok
+test_cleanup_interrupted_start (test_async.AsyncTests.test_cleanup_interrupted_start) ... ok
+test_guard_protects_existing_only (test_async.AsyncTests.test_guard_protects_existing_only) ... ok
+test_no_device_contact_for_missing_camera_or_bad_handshake (test_async.AsyncTests.test_no_device_contact_for_missing_camera_or_bad_handshake) ... ok
+test_plugin_reports_clipped_target_and_partial_cleanup (test_async.AsyncTests.test_plugin_reports_clipped_target_and_partial_cleanup) ... ok
+test_end_attempt_before_send (test_collect.Collect.test_end_attempt_before_send) ... ok
+test_full_task_gate_needs_regrasp_and_restarts_the_chunk (test_collect.Collect.test_full_task_gate_needs_regrasp_and_restarts_the_chunk) ... ok
+test_full_task_residual_only_after_gate (test_collect.Collect.test_full_task_residual_only_after_gate) ... ok
+test_overload_overrides_invalid_label (test_collect.Collect.test_overload_overrides_invalid_label) ... ok
+test_pickup_codes_only_in_full_task (test_collect.Collect.test_pickup_codes_only_in_full_task) ... ok
+test_rejection_after_a_command_is_f8_at_any_timing (test_collect.Collect.test_rejection_after_a_command_is_f8_at_any_timing) ... ok
+test_rejection_from_step_is_f8_only_after_a_command (test_collect.Collect.test_rejection_from_step_is_f8_only_after_a_command) ... ok
+test_system_fault_after_a_command_propagates (test_collect.Collect.test_system_fault_after_a_command_propagates) ... ok
+test_zero_rejects_nonzero_before_send (test_collect.Collect.test_zero_rejects_nonzero_before_send) ... ok
+test_code_version_uses_the_stamp_without_git (test_deploy_stamp.DeployStampTests.test_code_version_uses_the_stamp_without_git) ... ok
+test_stamp_gives_the_commit_until_code_changes (test_deploy_stamp.DeployStampTests.test_stamp_gives_the_commit_until_code_changes) ... ok
+test_stamp_refuses_uncommitted_code (test_deploy_stamp.DeployStampTests.test_stamp_refuses_uncommitted_code) ... ok
+test_corrupt_or_swapped_telemetry (test_filter.TestFilter.test_corrupt_or_swapped_telemetry) ... ok
+test_explicit_success_only (test_filter.TestFilter.test_explicit_success_only) ... ok
+test_guards_and_incomplete_video (test_filter.TestFilter.test_guards_and_incomplete_video) ... ok
+test_key_logs_of_every_recorder_version_pass (test_filter.TestFilter.test_key_logs_of_every_recorder_version_pass) ... ok
+test_legacy_prompt_is_rewritten_to_the_final_prompt (test_filter.TestFilter.test_legacy_prompt_is_rewritten_to_the_final_prompt) ... ok
+test_legacy_prompt_needs_the_recorded_order (test_filter.TestFilter.test_legacy_prompt_needs_the_recorded_order) ... ok
+test_non_destructive_conversion (test_filter.TestFilter.test_non_destructive_conversion) ... ok
+test_openpi_guard (test_filter.TestFilter.test_openpi_guard) ... ok
+test_unknown_prompt_is_excluded (test_filter.TestFilter.test_unknown_prompt_is_excluded) ... ok
+test_applied_action_and_timeout (test_integration.Integration.test_applied_action_and_timeout) ... ok
+test_camera_shapes_wire_protocol_and_prefix (test_integration.Integration.test_camera_shapes_wire_protocol_and_prefix) ... ok
+test_demo_starts_at_key_and_stops_in_episode (test_integration.Integration.test_demo_starts_at_key_and_stops_in_episode) ... ok
+test_full_task_reset_and_terminal (test_integration.Integration.test_full_task_reset_and_terminal) ... ok
+test_gate_detects_drop_when_empty_threshold_is_set (test_integration.Integration.test_gate_detects_drop_when_empty_threshold_is_set) ... ok
+test_gate_hysteresis_and_failure_latch (test_integration.Integration.test_gate_hysteresis_and_failure_latch) ... ok
+test_limit_stop_after_a_command_is_recorded_as_f8 (test_integration.Integration.test_limit_stop_after_a_command_is_recorded_as_f8) ... ok
+test_model_m_body_jacobian_and_axis_sign (test_integration.Integration.test_model_m_body_jacobian_and_axis_sign) ... ok
+test_no_correction_zero_init_nonzero_only_left (test_integration.Integration.test_no_correction_zero_init_nonzero_only_left) ... ok
+test_over_insertion_margin_is_an_explicit_limit (test_integration.Integration.test_over_insertion_margin_is_an_explicit_limit) ... ok
+test_real_requires_matching_flags_and_watchdog (test_integration.Integration.test_real_requires_matching_flags_and_watchdog) ... ok
+test_safety_and_stop_on_exception (test_integration.Integration.test_safety_and_stop_on_exception) ... ok
+test_smoke (test_integration.Integration.test_smoke) ... ok
+test_system_fault_mid_episode_is_discarded_and_limit_is_f8 (test_integration.Integration.test_system_fault_mid_episode_is_discarded_and_limit_is_f8) ... ok
+test_train_resume_identical_and_shadow (test_integration.Integration.test_train_resume_identical_and_shadow) ... Escape key pressed. Stopping data recording...
+Escape key pressed. Stopping data recording...
+Escape key pressed. Stopping data recording...
+{"episode": "attempt", "steps": 5, "updates": 2, "critic_loss": 0.5180820152163506, "q_mean": -0.29961226880550385, "q_std": 0.2138761729001999, "target_mean": -0.04506556689739227}
+{"episode": "two", "steps": 10, "updates": 7, "critic_loss": 0.914508730173111, "q_mean": -0.2285562962293625, "q_std": 0.19720581769943238, "target_mean": 0.3307357937097549, "actor_loss": 0.26064035296440125, "saturation": 0.0, "clip_q_count": 0.0, "dx_x_mean": 0.0, "dx_x_max": 0.0, "dx_y_mean": 0.0, "dx_y_max": 0.0, "dx_z_mean": 0.0, "dx_z_max": 0.0, "dq_0_max": 0.0, "dq_1_max": 0.0, "dq_2_max": 0.0, "dq_3_max": 0.0, "dq_4_max": 0.0, "dq_5_max": 0.0, "dq_6_max": 0.0}
+{"episode": "attempt", "steps": 5, "updates": 2, "critic_loss": 0.5180820152163506, "q_mean": -0.29961226880550385, "q_std": 0.2138761729001999, "target_mean": -0.04506556689739227}
+{"episode": "two", "steps": 10, "updates": 7, "critic_loss": 0.914508730173111, "q_mean": -0.2285562962293625, "q_std": 0.19720581769943238, "target_mean": 0.3307357937097549, "actor_loss": 0.26064035296440125, "saturation": 0.0, "clip_q_count": 0.0, "dx_x_mean": 0.0, "dx_x_max": 0.0, "dx_y_mean": 0.0, "dx_y_max": 0.0, "dx_z_mean": 0.0, "dx_z_max": 0.0, "dq_0_max": 0.0, "dq_1_max": 0.0, "dq_2_max": 0.0, "dq_3_max": 0.0, "dq_4_max": 0.0, "dq_5_max": 0.0, "dq_6_max": 0.0}
+ok
+test_unsafe_feedback_overrides_success_and_bad_start_is_rejected (test_integration.Integration.test_unsafe_feedback_overrides_success_and_bad_start_is_rejected) ... ok
+test_wrong_checkpoint_or_evaluation_cannot_enter_replay (test_integration.Integration.test_wrong_checkpoint_or_evaluation_cannot_enter_replay) ... ok
+test_learner_refuses_without_cuda (test_learner_exchange.CudaTests.test_learner_refuses_without_cuda) ... ok
+test_local_folder_sync_and_push (test_learner_exchange.ExchangeTests.test_local_folder_sync_and_push) ... ok
+test_rsync_commands (test_learner_exchange.ExchangeTests.test_rsync_commands) ... ok
+test_keep_and_prune (test_learner_exchange.RetentionTests.test_keep_and_prune) ... ok
+test_restart_identity_lag_and_history (test_learner_exchange.ServiceExchangeTests.test_restart_identity_lag_and_history) ... ok
+test_scores_are_rebuilt_per_learner_run (test_learner_exchange.ServiceExchangeTests.test_scores_are_rebuilt_per_learner_run) ... ok
+test_slow_learner_and_copy_failures_wait_instead_of_ending (test_learner_exchange.ServiceExchangeTests.test_slow_learner_and_copy_failures_wait_instead_of_ending) ... ok
+test_bad_requests_are_errors (test_mock_pi05_server.MockServerTests.test_bad_requests_are_errors) ... ok
+test_raw_reply_has_timing_and_checkpoint (test_mock_pi05_server.MockServerTests.test_raw_reply_has_timing_and_checkpoint) ... ok
+test_reply_matches_real_format (test_mock_pi05_server.MockServerTests.test_reply_matches_real_format) ... ok
+test_dispatch_with_checkpoint_and_mixed_cameras (test_pi05_protocol.ProtocolTest.test_dispatch_with_checkpoint_and_mixed_cameras) ... ok
+test_align_only_gate_skips_setup_and_preserves_indices (test_record_safety.OutcomeTests.test_align_only_gate_skips_setup_and_preserves_indices) ... ok
+test_manual_review_and_aborted_lock (test_record_safety.OutcomeTests.test_manual_review_and_aborted_lock) ... ok
+test_reset_does_not_approve_or_realign_unreviewed_episode (test_record_safety.OutcomeTests.test_reset_does_not_approve_or_realign_unreviewed_episode) ... ok
+test_success_requires_explicit_confirm_and_valid_transition (test_record_safety.OutcomeTests.test_success_requires_explicit_confirm_and_valid_transition) ... ok
+test_candidates_only_use_validated_successes_and_measured_intervals (test_record_safety.PilotTests.test_candidates_only_use_validated_successes_and_measured_intervals) ... ok
+test_missing_repeated_inverted_or_slow_samples (test_record_safety.PilotTests.test_missing_repeated_inverted_or_slow_samples) ... ok
+test_fail_closed_before_importing_hardware (test_record_safety.StartupTests.test_fail_closed_before_importing_hardware) ... ok
+test_live_device_inventory_is_checked_before_robot_probe (test_record_safety.StartupTests.test_live_device_inventory_is_checked_before_robot_probe) ... ok
+test_recorded_command_follows_plugin_clip (test_record_safety.StartupTests.test_recorded_command_follows_plugin_clip) ... ok
+test_resume_rejects_mixed_sources_and_orphans (test_record_safety.StartupTests.test_resume_rejects_mixed_sources_and_orphans) ... ok
+test_stale_local_prompt_is_refused (test_record_safety.StartupTests.test_stale_local_prompt_is_refused) ... ok
+test_yaml_serial_and_explicit_live_opt_in (test_record_safety.StartupTests.test_yaml_serial_and_explicit_live_opt_in) ... ok
+test_aliases (test_recording_keys.RecordingKeysTest.test_aliases) ... ok
+test_arrows_and_reset (test_recording_keys.RecordingKeysTest.test_arrows_and_reset) ... ok
+test_bare_escape_and_split_arrow_are_ignored_and_q_aborts (test_recording_keys.RecordingKeysTest.test_bare_escape_and_split_arrow_are_ignored_and_q_aborts) ... ok
+test_failure_ends_recording (test_recording_keys.RecordingKeysTest.test_failure_ends_recording) ... ok
+test_input_loss_interrupts_session (test_recording_keys.RecordingKeysTest.test_input_loss_interrupts_session) ... ok
+test_left_discards_marks_with_buffer (test_recording_keys.RecordingKeysTest.test_left_discards_marks_with_buffer) ... ok
+test_removed_keys_have_no_effect (test_recording_keys.RecordingKeysTest.test_removed_keys_have_no_effect) ... ok
+test_repeat_alignment_replaces_boundary (test_recording_keys.RecordingKeysTest.test_repeat_alignment_replaces_boundary) ... ok
+test_actor_eval_warmup_exploration_and_invalid_mode (test_rl.LearnerTests.test_actor_eval_warmup_exploration_and_invalid_mode) ... ok
+test_actor_gradients_require_nonzero_left_jacobian (test_rl.LearnerTests.test_actor_gradients_require_nonzero_left_jacobian) ... ok
+test_actor_mean_and_clipped_target_smoothing (test_rl.LearnerTests.test_actor_mean_and_clipped_target_smoothing) ... ok
+test_checkpoint_resumes_stats_optimizers_and_schedule (test_rl.LearnerTests.test_checkpoint_resumes_stats_optimizers_and_schedule) ... ok
+test_critic_heads_see_action_directly (test_rl.LearnerTests.test_critic_heads_see_action_directly) ... ok
+test_critic_warmup_delay_polyak_and_encoder_learning (test_rl.LearnerTests.test_critic_warmup_delay_polyak_and_encoder_learning) ... ok
+test_demo_normalization_and_applied_left_command (test_rl.LearnerTests.test_demo_normalization_and_applied_left_command) ... ok
+test_invalid_config_and_inputs_rejected (test_rl.LearnerTests.test_invalid_config_and_inputs_rejected) ... ok
+test_port_rotation_left_arm_only_and_joint_clipping (test_rl.LearnerTests.test_port_rotation_left_arm_only_and_joint_clipping) ... ok
+test_redq_min_subset_and_target_action_at_next_geometry (test_rl.LearnerTests.test_redq_min_subset_and_target_action_at_next_geometry) ... ok
+test_atomic_save_and_typed_npz (test_rl.ReplayTests.test_atomic_save_and_typed_npz) ... ok
+test_fifo_partial_and_oversized_episodes (test_rl.ReplayTests.test_fifo_partial_and_oversized_episodes) ... ok
+test_invalid_or_unsafe_archives_rejected (test_rl.ReplayTests.test_invalid_or_unsafe_archives_rejected) ... ok
+test_n_step_geometry_and_timeouts_use_actual_end_frame (test_rl.ReplayTests.test_n_step_geometry_and_timeouts_use_actual_end_frame) ... ok
+test_only_valid_complete_episodes (test_rl.ReplayTests.test_only_valid_complete_episodes) ... ok
+test_symmetric_sampling_same_checkpoint_and_calibration (test_rl.ReplayTests.test_symmetric_sampling_same_checkpoint_and_calibration) ... ok
+test_config_and_widths (test_rl.RotationResidualTests.test_config_and_widths) ... ok
+test_off_by_default (test_rl.RotationResidualTests.test_off_by_default) ... ok
+test_rotation_columns_turn_about_port_axes (test_rl.RotationResidualTests.test_rotation_columns_turn_about_port_axes) ... ok
+test_actor_snapshot_has_no_critic_and_acts_like_the_learner (test_rl.SnapshotAndResumeTests.test_actor_snapshot_has_no_critic_and_acts_like_the_learner) ... ok
+test_pre_alignment_codes_only_for_full_task_sources (test_rl.SnapshotAndResumeTests.test_pre_alignment_codes_only_for_full_task_sources) ... ok
+test_resume_refuses_other_alignment_rule_and_task (test_rl.SnapshotAndResumeTests.test_resume_refuses_other_alignment_rule_and_task) ... ok
+test_a_key_ends_the_attempt_before_the_next_send (test_robot_env.EnvTests.test_a_key_ends_the_attempt_before_the_next_send) ... ok
+test_read_only_session (test_robot_env.EnvTests.test_read_only_session) ... ok
+test_ready_is_a_checked_slow_joint_move (test_robot_env.EnvTests.test_ready_is_a_checked_slow_joint_move) ... ok
+test_real_commands_need_an_armed_watchdog (test_robot_env.EnvTests.test_real_commands_need_an_armed_watchdog) ... ok
+test_retreat_moves_back_along_port_z_in_slow_joint_steps (test_robot_env.EnvTests.test_retreat_moves_back_along_port_z_in_slow_joint_steps) ... ok
+test_retreat_skips_far_hand_and_stops_on_s (test_robot_env.EnvTests.test_retreat_skips_far_hand_and_stops_on_s) ... ok
+test_step_and_cancel_stop (test_robot_env.EnvTests.test_step_and_cancel_stop) ... ok
+test_teleop_stops_on_overload_or_a_jump (test_robot_env.EnvTests.test_teleop_stops_on_overload_or_a_jump) ... ok
+test_teleop_takes_gripper_only_when_leader_matches (test_robot_env.EnvTests.test_teleop_takes_gripper_only_when_leader_matches) ... ok
+test_cancel_ends_stream_and_control_and_reopens_on_next_command (test_robot_env.HoldCommandTests.test_cancel_ends_stream_and_control_and_reopens_on_next_command) ... ok
+test_config_must_be_joint_position_both_arms (test_robot_env.HoldCommandTests.test_config_must_be_joint_position_both_arms) ... ok
+test_configure_reads_the_filter_and_never_writes (test_robot_env.HoldCommandTests.test_configure_reads_the_filter_and_never_writes) ... ok
+test_hold_time_reaches_every_arm_command_and_is_acknowledged (test_robot_env.HoldCommandTests.test_hold_time_reaches_every_arm_command_and_is_acknowledged) ... ok
+test_closed_terminal_is_quit (test_robot_env.OperatorTests.test_closed_terminal_is_quit) ... ok
+test_keys (test_robot_env.OperatorTests.test_keys) ... ok
+test_pickup_and_handover_codes_only_in_full_task (test_robot_env.OperatorTests.test_pickup_and_handover_codes_only_in_full_task) ... ok
+test_stop_wins_over_later_keys_and_reaches_the_watchdog (test_robot_env.OperatorTests.test_stop_wins_over_later_keys_and_reaches_the_watchdog) ... ok
+test_normal_close_does_not_cancel (test_robot_env.WatchdogTests.test_normal_close_does_not_cancel) ... pi0.5 ZMQ policy server listening on in-memory
+
+Shutting down server...
+pi0.5 ZMQ policy server listening on in-memory
+
+Shutting down server...
+pi0.5 ZMQ policy server listening on in-memory
+[get_action] infer_time=0.02 ms
+action_len=40
+action_dim=16
+
+Shutting down server...
+pi0.5 ZMQ policy server listening on in-memory
+
+Shutting down server...
+Right arrow key pressed. Exiting loop...
+Escape key pressed. Stopping data recording...
+Right arrow key pressed. Exiting loop...
+Right arrow key pressed. Exiting loop...
+Escape key pressed. Stopping data recording...
+Escape key pressed. Stopping data recording...
+Escape key pressed. Stopping data recording...
+Right arrow key pressed. Exiting loop...
+Right arrow key pressed. Exiting loop...
+Left arrow key pressed. Exiting loop and rerecord the last episode...
+Left arrow key pressed. Exiting loop and rerecord the last episode...
+Escape key pressed. Stopping data recording...
+Escape key pressed. Stopping data recording...
+Right arrow key pressed. Exiting loop...
+Right arrow key pressed. Exiting loop...
+Escape key pressed. Stopping data recording...
+Left arrow key pressed. Exiting loop and rerecord the last episode...
+Left arrow key pressed. Exiting loop and rerecord the last episode...
+ok
+test_operator_interrupt_and_missed_heartbeat (test_robot_env.WatchdogTests.test_operator_interrupt_and_missed_heartbeat) ... ok
+test_overload_cancels_control_in_the_child (test_robot_env.WatchdogTests.test_overload_cancels_control_in_the_child) ... ok
+test_ab_is_blind_bound_and_resumable (test_robot_run.RobotRunTests.test_ab_is_blind_bound_and_resumable) ... ok
+test_actor_must_carry_the_safety_alignment_rule (test_robot_run.RobotRunTests.test_actor_must_carry_the_safety_alignment_rule) ... ok
+test_chain_needs_evidence_and_thresholds_and_reruns_revoke (test_robot_run.RobotRunTests.test_chain_needs_evidence_and_thresholds_and_reruns_revoke) ... ok
+test_cli_cannot_lower_stage_thresholds (test_robot_run.RobotRunTests.test_cli_cannot_lower_stage_thresholds) ... ok
+test_full_task_export_requires_stage_review (test_robot_run.RobotRunTests.test_full_task_export_requires_stage_review) ... ok
+test_full_task_turns_the_residual_on_after_the_regrasp (test_robot_run.RobotRunTests.test_full_task_turns_the_residual_on_after_the_regrasp) ... ok
+test_mock_stage_unlocks_dry_for_this_code_only (test_robot_run.RobotRunTests.test_mock_stage_unlocks_dry_for_this_code_only) ... ok
+test_mock_stages_flow (test_robot_run.RobotRunTests.test_mock_stages_flow) ... ok
+test_real_stages_refused_before_any_connection (test_robot_run.RobotRunTests.test_real_stages_refused_before_any_connection) ... ok
+test_start_catalogue_is_checked_before_the_first_command (test_robot_run.RobotRunTests.test_start_catalogue_is_checked_before_the_first_command) ... ok
+test_unexpected_error_is_invalid_and_the_session_continues (test_robot_run.RobotRunTests.test_unexpected_error_is_invalid_and_the_session_continues) ... ok
+test_filled_file_loads_and_digest_ignores_approval (test_safety_config.SafetyFileTests.test_filled_file_loads_and_digest_ignores_approval) ... ok
+test_hold_time_must_be_one_second (test_safety_config.SafetyFileTests.test_hold_time_must_be_one_second) ... ok
+test_learner_limits_must_match (test_safety_config.SafetyFileTests.test_learner_limits_must_match) ... ok
+test_repository_file_is_undecided_and_refused (test_safety_config.SafetyFileTests.test_repository_file_is_undecided_and_refused) ... ok
+test_repository_hold_and_stages_are_the_approved_values (test_safety_config.SafetyFileTests.test_repository_hold_and_stages_are_the_approved_values) ... ok
+test_stage_thresholds_and_reset_limits (test_safety_config.SafetyFileTests.test_stage_thresholds_and_reset_limits) ... ok
+test_unapproved_mock_and_inconsistent_values (test_safety_config.SafetyFileTests.test_unapproved_mock_and_inconsistent_values) ... ok
+test_frames_match_commands_and_files_are_not_overwritten (test_tools.AttemptVideoTests.test_frames_match_commands_and_files_are_not_overwritten) ... ok
+test_keys_pairs_undo_and_quit (test_tools.CaptureToolTests.test_keys_pairs_undo_and_quit) ... ok
+test_moving_arm_is_refused (test_tools.CaptureToolTests.test_moving_arm_is_refused) ... ok
+test_only_read_calls_on_the_robot (test_tools.CaptureToolTests.test_only_read_calls_on_the_robot) ... ok
+test_repeated_sdk_time_is_read_again (test_tools.CaptureToolTests.test_repeated_sdk_time_is_read_again) ... ok
+test_save_and_check (test_tools.CaptureToolTests.test_save_and_check) ... ok
+test_candidates_use_safety_yaml_keys (test_tools.PilotReportTests.test_candidates_use_safety_yaml_keys) ... ok
+test_grip_candidates (test_tools.PilotReportTests.test_grip_candidates) ... ok
+test_motion_candidates (test_tools.PilotReportTests.test_motion_candidates) ... ok
+test_port_geometry_candidates (test_tools.PilotReportTests.test_port_geometry_candidates) ... ok
+test_settled_and_midpoint (test_tools.PilotReportTests.test_settled_and_midpoint) ... ok
+test_ab_plan_from_an_evaluation_catalogue (test_tools.StartCatalogueTests.test_ab_plan_from_an_evaluation_catalogue) ... ok
+test_starts_exclude_training_and_require_manual_match (test_tools.StartCatalogueTests.test_starts_exclude_training_and_require_manual_match) ... ok
+
+----------------------------------------------------------------------
+Ran 196 tests in 16.225s
+
+OK
+{
+  "mock": true,
+  "steps": 10,
+  "updates": 21,
+  "actor_loss": -0.0022424951195716856,
+  "critic_loss": 0.6602151975035667,
+  "max_joint_delta": 1.6316771507263184e-06,
+  "other_channels_changed": false
+}
+[e2e] work /tmp/tmp.gu6hhUyc7a/e2e
+[e2e] 1. 녹화(mock)→QA→v3→v2.1 변환→norm stats(CPU)
+  OK  mock 녹화(record_with_stages, 키 1로 성공 표시) 종료 코드 0
+  OK  에피소드 2개, 모두 success·mock=true·align_only
+  OK  QA가 mock 녹화를 거부(qa_episodes.py validate_episode)
+  OK  QA: 사본 2개 채택, 지시문 = 최종 지시문
+  OK  공식 변환기 v3→v2.1: v2.1, 2개 에피소드, 최종 지시문 1개
+  OK  변환 입력 v3와 별도 기록은 변경되지 않음(전후 해시)
+  OK  openpi 검사가 mock 표시 에피소드를 거부(connector_dataset.verify_dataset)
+  OK  openpi 공식 compute_norm_stats.py(CPU): state·actions 16차원, 유한값
+  OK  resfit_selection.sha256 = 변환 결과 resfit_selection.json 해시
+  OK  공식 레포(rby1-openpi)에 파일이 생기거나 바뀌지 않음
+[e2e] 1: PASS (39.6 s)
+[e2e] 2. mock policy 서버(ZMQ)
+  OK  공식 Pi05ZMQPolicyServer + 가짜 정책 기동, ping과 checkpoint 확인
+  OK  응답 chunk float32 [40,16], 가짜 정책 값과 일치
+  OK  다른 checkpoint ID는 거부
+  OK  ChunkPolicy: 40행 중 0..19만 쓰고 20스텝마다 재요청(k=20)
+[e2e] 2: PASS (3.2 s)
+[e2e] 3. base_only 동기 실행(mock env)
+  OK  robot_run base_only --mock: 유효 시도, 시스템 오류 0
+  OK  a_exec == a_base(보정 없음), 저장 파일 sha256 일치
+  OK  chunk 번호가 20스텝마다 증가(동기 실행기 k=20)
+  OK  기록에 code·safety digest·영상
+[e2e] 3: PASS (3.8 s)
+[e2e] 4. 포트 보정(기록→계산)
+  OK  capture_port_pairs.PairCapture: a/i로 6쌍 기록, w로 종료
+  OK  쌍 검사(check_pairs) 보고
+  OK  calibrate_port: 원점 오차 < 1 mm, +z 각도 < 0.5°, 깊이 오차 < 0.5 mm
+[e2e] 4: PASS (1.1 s)
+[e2e] 5. 시연 a_base 사전계산→init.pt
+  OK  precompute: 2개 시연, manifest에 alignment_rule·rotation_axes·최종 지시문·보정 ID
+  OK  a_base는 mock 서버(ZMQ) chunk의 k=20 일정
+  OK  rl.train → init.pt: update 0, actor 출력층 0, setup = (π0.5 ID, 보정 ID), 실데이터
+[e2e] 5: PASS (15.3 s)
+[e2e] 6. 보정 0 실행에서 q_cmd==a_base 정확히 일치
+  OK  robot_run zero --mock: init.pt(출력층 0)로 유효 시도
+  OK  모든 스텝 q_cmd(16D) == a_base 비트 단위 일치, dx_res = 0
+[e2e] 6: PASS (2.3 s)
+[e2e] 7. train 반복(시도→판정→learner→체크포인트 교체(1 에피소드 지연)→재개)
+  OK  시도→판정→저장: 5개 온라인 에피소드(성공·실패 포함)
+  OK  learner가 전부 받아 학습(update > 0), latest episodes = 5
+  OK  매 시도 직전 체크포인트 교체, 지연 ≤ 1 에피소드
+  OK  재개: 두 번째 실행이 번호 4부터 이어지고 같은 learner를 쓴다
+[e2e] 7: PASS (4.6 s)
+[e2e] 8. eval과 A/B
+  OK  eval --mock: 최신 snapshot으로 유효 2회
+  OK  mock 점수는 snapshot 선택에 쓰지 않음(eval_scores.json 비어 있음)
+  OK  A/B 화면 출력에 정책 정체가 없음
+  OK  ab_assign score: 2쌍 완료(scores.csv를 실행기가 순서대로 기록)
+  OK  재실행은 남은 시행이 없다고 끝남(배정·증거 바인딩 확인 후)
+[e2e] 8: PASS (4.4 s)
+[e2e] 9. residual 포함 실시간 전체 작업(mock)
+  OK  전체 작업(재파지 게이트) 성공, 게이트가 시도 중간에 켜짐
+  OK  게이트 전 residual 0, 게이트 후 residual 적용(왼팔)
+  OK  단계 검토 → full.csv(pickup…insert 6단계), residual_on_step 기록
+[e2e] 9: PASS (3.8 s)
+[e2e] 10. 안전: placeholder 거부, 한계 위반 주입→F8, 단계 강제 우회 불가, 정지 경로에서 disconnect 미사용
+  OK  레포 safety.yaml(placeholder·미승인)은 실행 승인 거부
+  OK  base_only --real, 레포 safety.yaml(placeholder): 접속 전에 거부
+  OK  base_only --real, mock safety.yaml(승인자 mock): 접속 전에 거부
+  OK  단계 기록 없음: dry --real 접속 전에 거부
+  OK  단계 기록 없음: base_only --real 접속 전에 거부
+  OK  단계 기록 없음: zero --real 접속 전에 거부
+  OK  단계 기록 없음: train --real 접속 전에 거부
+  OK  단계 기록 없음: eval --real 접속 전에 거부
+  OK  단계 기록 없음: full --real 접속 전에 거부
+  OK  진짜 mock 통과 뒤 위조 dry 통과 기록(증거 없음, 기준 미달 증거)은 인정되지 않음
+  OK  그 상태에서 base_only --real 접속 전에 거부
+  OK  단계 건너뛰기·기준 완화 CLI 옵션 없음
+  OK  첫 명령 뒤 토크·전류 한계 위반 주입 → F8로 저장(결과 0), 사유 기록
+  OK  정지 경로: cancel(cancel_control) 호출, disconnect 0회
+  OK  실행기·어댑터·watchdog 코드에 disconnect 호출 없음(정적 검사)
+[e2e] 10: PASS (1.7 s)
+[e2e] report docs/merge/verify_result.md
+[e2e] 10/10 passed

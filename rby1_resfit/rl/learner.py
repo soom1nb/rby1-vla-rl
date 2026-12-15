@@ -34,9 +34,9 @@ class LearnerConfig:
     actor_lr: float = 5e-6
     critic_lr: float = 1e-4
     # Express all noise scales as fractions of the per-axis action scale.
-    target_noise: float = 0.25
-    noise_clip: float = 1.5
-    exploration_noise: float = 0.25
+    target_noise: float = 0.5
+    noise_clip: float = 3.0
+    exploration_noise: float = 0.5
     warmup_scale: float = 0.5
     # Optional wrist correction about port axes (0=x, 1=y, 2=z), off by
     # default. Limits in radians must be set explicitly (docs/07 §2-1).
@@ -254,11 +254,13 @@ def _polyak(source: nn.Module, target: nn.Module, tau: float) -> None:
 class Learner:
     """One update equals one critic step. The caller controls UTD and replay."""
 
-    def __init__(self, config: LearnerConfig, device: str = "cpu", stats: Statistics | None = None):
+    def __init__(
+        self, config: LearnerConfig, device: str = "cpu", stats: Statistics | None = None, *, inference_only=False
+    ):
         self.config = config
         self.device = torch.device(device)
         self.updates = self.warmup_updates = 0
-        self.inference_only = False
+        self.inference_only = inference_only
         self._set_stats(stats if stats is not None else Statistics())
         self._scale = torch.tensor(config.scale, dtype=torch.float32, device=self.device)
         # Wrist embedding + standardized state + standardized pose error
@@ -268,6 +270,10 @@ class Learner:
         self.actor = _mlp(inputs, config.hidden_dim, config.width).to(self.device)
         nn.init.zeros_(self.actor[-1].weight)
         nn.init.zeros_(self.actor[-1].bias)
+        if inference_only:
+            self.actor.eval()
+            self.encoder.eval()
+            return
         self.critics = _Critics(inputs, config).to(self.device)
         self.target_actor = deepcopy(self.actor).requires_grad_(False).eval()
         self.target_critics = deepcopy(self.critics).requires_grad_(False).eval()
@@ -284,7 +290,9 @@ class Learner:
         }
 
     def _normalize_action(self, command: Tensor) -> Tensor:
-        return ((command - self._norm["action_center"]) / self._norm["action_half_range"]).clamp(-1, 1)
+        # Not clamped to the demo range: outside it the critic would alias commands and the actor
+        # gradient would vanish. Joint commands stay bounded by clip_q and the joint limits (ADR-046).
+        return (command - self._norm["action_center"]) / self._norm["action_half_range"]
 
     def _tensor(self, data, shape: tuple, name: str) -> Tensor:
         values = finite_array(data, shape, name)
@@ -311,7 +319,7 @@ class Learner:
 
     @torch.inference_mode()
     def act(self, state, base, images, pose_error, jpinv, rotation, *, mode="eval", rng=None):
-        """Return (proposed 16D command, XYZ metres [+ rotation rad]). The caller gates insertion.
+        """Alg1 L1-3, L8: return (proposed 16D command, XYZ metres [+ rotation rad]). The caller gates insertion.
 
         Store the post-safety command in Episode.action. No command is sent here.
         """
@@ -365,6 +373,7 @@ class Learner:
 
     @torch.no_grad()
     def _target(self, batch: dict, reward: Tensor, discount: Tensor) -> Tensor:
+        """Alg1 L13-15: n-step target with the smoothed target action and a random critic subset min."""
         inputs = self._inputs(batch, len(reward), "next_")
         left, _, _ = self._policy_action(*inputs, target=True)
         subset = torch.randperm(self.config.ensemble_size)[: self.config.subset_size].tolist()
@@ -372,7 +381,10 @@ class Learner:
         return reward + discount * q.amin(dim=0)
 
     def update(self, batch: dict[str, np.ndarray], critic_only: bool = False) -> dict[str, float]:
-        """All heads regress actual left commands. Only the critic trains the encoder."""
+        """Alg1 L13-21: all heads regress actual left commands. Only the critic trains the encoder.
+
+        Critic step and Polyak every call (L13-18), actor and its Polyak every policy_delay calls (L19-21).
+        """
         if self.inference_only:
             raise RuntimeError("An actor snapshot cannot be trained")
         n = len(batch["state"])
@@ -486,9 +498,8 @@ class Learner:
     def from_actor_state(cls, data: dict, device: str = "cpu") -> "Learner":
         if set(data["stats"]) != {f.name for f in fields(Statistics)}:
             raise ValueError("Checkpoint normalization format differs. Retrain from the demos")
-        learner = cls(LearnerConfig(**data["config"]), device, Statistics(**data["stats"]))
+        learner = cls(LearnerConfig(**data["config"]), device, Statistics(**data["stats"]), inference_only=True)
         learner.actor.load_state_dict(data["actor"])
         learner.encoder.load_state_dict(data["encoder"])
         learner.updates, learner.warmup_updates = int(data["updates"]), int(data["warmup_updates"])
-        learner.inference_only = True
         return learner

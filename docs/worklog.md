@@ -102,26 +102,85 @@
 - [ ] 실장비 `Environment` 어댑터 작성 후 `dry` → `base_only` → 보정 0 `real` 순서로 확인한다
 - [ ] 학습기 체크포인트는 개당 약 213 MB다. 200 에피소드면 약 43 GB이므로 보존 규칙을 정한다
 
-## 2026-12-14 (월) — 세션 4 (실행기)
+## 2026-12-15 (화) — 브랜치 통합(review-fixes)
 
 ### 한 일
-- 이전 수정(학습기 정규화, critic skip, F8, over_insertion, Rule.empty, 문서)을 커밋했다(`a24e451`). rby1-openpi 변경은 업스트림 81fafb6 기준 patch로 남겼다(`ce6a14c`, `docs/02` §10).
-- 포트 자세 기록 도구 `tools/capture_port_pairs.py`: 로봇 상태만 읽고 `pairs.npz`를 만든다.
-- `pilot_report` 임계 후보: g_close/g_open/g_empty, step·tracking, 작업공간, over_insertion, d_on/d_off, action_scale(매니페스트 또는 대용값), 정렬 시작 손목 각도 분포. 출력 키는 safety.yaml과 같다.
-- 실장비 실행기: `configs/safety.yaml`+로더, `HoldRby1`, `Rby1Env`, 운영자 키, `robot_run`(단계 강제, mock 모드), learner 서비스, 스냅숏 교환, 보존 정책, 회전 residual 플래그.
-- 테스트 35개를 추가했다(전체 96개 통과, mock만 실행).
+- X(Codex)와 Y(Claude Code) 브랜치를 근거 기준으로 비교해 `review-fixes`에 구성요소별로 이식했다(커밋마다 출처 브랜치와 원 해시 기록). 계획과 분석은 `docs/merge/`.
+- 단일 진입점 `executor/robot_run.py`(mock → dry → base_only → zero → train/eval/ab/full 단계 사슬), 시도 영상, 시작 자세 목록, blind A/B(`scores.csv` 자동 기록), 전체 작업 검토(`executor/evaluation.py full`)를 붙였다.
+- 완료 기준 1~10 mock 종단 검사 `python -m rby1_resfit.e2e all`을 `verify.sh`에 넣었다. 단위 149개와 종단 10/10 통과(`docs/merge/verify_result.md`).
+- 문서 00, 02~05, 07~10, 12, 13, quickstart, README, `docs/recording_keys.md`를 통합 기준으로 맞췄다.
 
-### 결정 (사용자)
-- Q10: deadman 장치 없음. 보조자가 EMO를 들고 대기 + `s` 키(ADR-027).
-- learner는 옆PC GPU, CUDA 없으면 거부(ADR-028). 1 에피소드 지연 허용과 사이클 로그(ADR-029). 보존: 최신 3 + 25마다 1 + eval 최고 1(ADR-030). 회전 residual 플래그 기본 꺼짐(ADR-031). 단계 강제(ADR-032).
-- 보정을 켠 전체 작업 실시간 실행은 12/22 이후.
-
-### Claude가 추가한 것 (확인 필요)
-- 리셋 키 `t`(후퇴 → ready → 리더 동기화 → 텔레옵, ADR-033, Q17)와 safety.yaml `reset` 섹션.
-- actor 추론을 UPC 실행기 안에서 한다(Q7 구현안).
+### 결정
+- ADR-034~043(사용자 확정: 작업 순서·프롬프트 ADR-035, cancel_control 정지 ADR-036, 감시 프로세스 ADR-037, 리셋 키 t ADR-038 등).
 
 ### 다음 할 일
-- [ ] 12/15: 카메라 시리얼, 포트 자세 기록 → `calibrate_port`, 파일럿 녹화와 빈 그리퍼 닫힘 1개, QA, `pilot_report --port`
-- [ ] 12/16: hold 만료 시험(`docs/08` §3), safety.yaml 후보 갱신(시연 100개)
-- [ ] 12/18: safety.yaml 승인 → `robot_run dry` → `base_only` → `zero`, F3 비율로 회전 residual 결정(Q16)
+- Gemini 교차검증(Step 6), 리셋 자세 값(safety.yaml reset) 확정, UPC에 git 설치 확인(단계 키), 12/15 파일럿 데이터로 QA·변환 확인.
 
+## 2026-12-15 (화) — Gemini 교차검증(Step 6)
+
+### 한 일
+- verify를 깨끗한 HEAD에서 다시 돌렸다(149 OK, e2e 10/10). GEMINI_CROSSVAL §2가 최종 사양과 같은지, 임의 값들이 어디서 import되는지 확인했다.
+- Pass 1(12개 영역, P0 23·P1 55), Pass 2(4회), Pass 3 수정(733e44c~bcaf8c1, 수정마다 관련 테스트만), recheck(exit 0)를 진행했다. 처리표는 `docs/crossval/resolution.md`, 회귀 테스트는 `rby1_resfit/tests/crossval_gemini/`에 있다.
+- 사용자 결정을 반영했다: 지시문 혼합 QA 보고, 실로봇 A/B 시작 자세 필수, actor 매 에피소드 갱신, CLAUDE.md 지시문, UPC git 대체(deploy_stamp).
+- recheck가 찾은 R-01(watchdog 한계 정지가 무효로 분류되는 회귀)을 고쳤다(테스트 미실행).
+
+### 결정
+- ADR-044~046.
+
+### 다음 할 일
+- [ ] 전체 `./verify.sh`를 한 번 돌린다(교차검증 수정 뒤 미실행)
+- [ ] 미수정 P1을 테스트와 함께 고친다: R-02, E-08, M3-01, M3-03, M2-02, F2-13
+- [ ] [결정 필요]: dry 호밍, 변환기 지시문 혼합, noise_clip, 전체 작업 박스·max_steps, stages 최소값, 1e-6·텔레옵 스텝
+- [ ] push와 PR(승인 후)
+
+## 2026-12-15 (화) — 남은 P1 수정과 Step 4 결정 반영
+
+### 한 일
+- 통합 브랜치를 origin에 백업 push했다(PR 없음).
+- X의 녹화 경로가 실로봇에서 동작한다는 사용자 확인에 따라 A-01 변경을 되돌렸다(`4181a72`).
+- 남은 P1과 recheck 지적을 고쳤다(`ad09a86`): R-02, E-08, M3-01, M3-03, M2-02, F2-13, F2-06, G-03, G-04, R-04, R-06. 회귀 테스트 4개 파일을 `rby1_resfit/tests/crossval_gemini/`에 썼다. **사용자 지시로 테스트와 verify는 돌리지 않았다.**
+- Step 4 결정을 반영했다(ADR-047): 빈 그리퍼 확인과 dry watchdog, stages 최소값, `full_task`(pilot_report 8번이 계산), `reset.teleop_step_rad`, `noise_clip` 3.0, `data/unify_task`.
+- resolution.md 집계를 바로잡았다(해소 18, 부분 해소 8).
+- Gemini recheck 2(변경 항목만, exit 0): 결론은 진입 불가. 새 지적 S-01~S-11 중 S-04, S-06, S-07, S-09, S-11을 고쳤고 나머지는 코드 근거로 결함 아님 또는 [결정 필요](S-10)로 판정했다(resolution.md §7).
+
+### 결정
+- ADR-047.
+
+### 다음 할 일
+- [ ] 전체 `./verify.sh`를 돌려 새 테스트를 포함해 확인한다(미실행)
+- [ ] safety.yaml의 null 값(`reset.teleop_step_rad`, `full_task`, 기존 한계값)을 파일럿 데이터로 채우고 승인한다
+- [ ] push와 PR(승인 후)
+
+## 2026-12-15 (화) — 전체 verify와 recheck 3
+
+### 한 일
+- 사용자 허가로 테스트와 `./verify.sh`(mock만)를 돌렸다. 1회차 e2e 5 실패(사전계산 safety 기본값, e2e 하네스 수정), 2회차 e2e 10 실패(LeRobot `Robot.__del__`의 disconnect, `HoldRby1`에서 막음), 3·4회차 전부 통과. 최종 `f41d8c6`: 단위 197 OK, smoke OK, e2e 10/10.
+- S-10 결정 반영: `target_noise`·`exploration_noise` 0.5(rl.yaml 한 값, ADR-048).
+- Gemini recheck 3(S-01, S-02, S-03, S-05만): 세 건 동의, S-05 부분 동의. 새 지적 T-01(cancel 예외 시 미확인 정지)을 고쳤다.
+
+### 결정
+- ADR-048.
+
+### 다음 할 일
+- [ ] PR(승인 후)
+- [ ] 파일럿 녹화 → `pilot_report --port`로 safety.yaml 값 계산 → 승인 → dry
+- [ ] K24(`cancel_control` 이중 호출) 확인, H-02·H-03·H-04 결정
+
+## 2026-12-15 (화) — 녹화 세션 이름, 최종 verify, review-fixes 이동
+
+### 한 일
+- 같은 `--dataset.repo_id`/`--dataset.root`로 다시 녹화하면 래퍼가 "이미 있다"로 멈추던 문제를 mock 두 번 실행으로 재현했다. LeRobot `DatasetRecordConfig.stamp_repo_id`(`third_party/lerobot/src/lerobot/configs/dataset.py:78-89`, 호출 `lerobot_record.py:462`)를 그대로 불러 새 세션마다 `_%Y%m%d_%H%M%S`를 root에 붙이게 했다. rby1-lerobot에는 자체 태그 코드가 없다. 별도 기록(`_resfit_meta`의 JSON·NPZ)도 태그가 붙은 폴더를 따른다. 이어 녹화(`--resume=true`)는 태그가 붙은 root를 그대로 쓴다(`55344af`).
+- 세션 병합 도구 `rby1_resfit.data.merge_sessions`: LeRobot 공식 `merge_datasets`로 합치고 별도 기록의 에피소드 번호와 torque 파일 이름을 새 번호로 바꾼다. 절차는 `docs/05` §6. 회귀 테스트 `test_same_arguments_twice_record_into_new_stamped_folders`(수정 전 래퍼에서 실패 확인), e2e 1번을 녹화 2회→병합으로 바꿨다.
+- `docs/05` §7-1 빈 그리퍼 확인 명령이 옛 지시문과 `--stage.config` 누락으로 래퍼에 거부되던 문서 오류를 고쳤다.
+- 문서의 통합 브랜치 이름을 review-fixes로 고쳤다(Gemini 원문 기록과 사용자 파일 `GEMINI_CROSSVAL.md`는 그대로).
+- 깨끗한 HEAD `55344af`에서 `./verify.sh` 전체 통과: 단위 198 OK, smoke OK, e2e 10/10.
+- H-02·H-03·H-04를 조사했다(H-02 mock에서 키프레임이 원본 간격 그대로임 확인, H-04는 LeRobot 0.6.2에서 `finalize()`가 `finally`에 있어 해당 없음 확인).
+
+### 결정
+- ADR-049.
+
+### 다음 할 일
+- [ ] integration/final을 review-fixes 위 병합 커밋으로 옮겨 push하고 integration/final 삭제(사용자 지시, 이 기록 직후)
+- [ ] H-02·H-03·H-04 결정(12/16 π0.5 변환·학습 전, 사용자)
+- [ ] UPC 설치본 lerobot_record.py에서 `stamp_repo_id`와 `finally`의 `finalize()` 확인(파일럿 P0)
+- [ ] 파일럿 녹화 → `merge_sessions` → `pilot_report --port`로 safety.yaml 값 계산 → 승인 → dry

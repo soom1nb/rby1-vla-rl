@@ -137,6 +137,9 @@ class ChunkPolicy:
             self.latency = time.monotonic() - start
             if chunk.shape != (40, 16) or not np.isfinite(chunk).all():
                 raise ValueError("Connector π0.5 must return finite [40,16] absolute actions")
+            # The flow output can overshoot the gripper range slightly; the plugin clips it the same way
+            # before sending (lerobot_robot_rby1/gripper.py:181), so a_base matches the command (ADR-046).
+            chunk[:, 14:] = np.clip(chunk[:, 14:], 0.0, 1.0)
             self.actions = chunk[:PREFIX].copy()
         a = self.actions[self.index % PREFIX].copy()
         self.index += 1

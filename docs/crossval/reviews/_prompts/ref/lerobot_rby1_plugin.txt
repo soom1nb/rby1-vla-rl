@@ -1,0 +1,389 @@
+# 원본: rby1-lerobot/lerobot-robot-rby1/lerobot_robot_rby1/rby1.py 줄 261-445, 556-720, 795-830 (각 줄 앞 'NNNN| '는 원래 줄 번호)
+ 261|     def connect(self, calibrate: bool = True) -> None:  # noqa: ARG002
+ 262|         if self.is_connected:
+ 263|             raise DeviceAlreadyConnectedError(f"{self} is already connected.")
+ 264| 
+ 265|         try:
+ 266|             self._connect_devices()
+ 267|         except BaseException:
+ 268|             # The normal disconnect path assumes a fully initialized robot.
+ 269|             # Release partially opened client resources even when a camera or
+ 270|             # gripper failed before _is_connected was set.
+ 271|             if self._stream is not None:
+ 272|                 self._stream = None
+ 273|             for device in [*self.cameras.values(), self._gripper, self._robot]:
+ 274|                 if device is None:
+ 275|                     continue
+ 276|                 try:
+ 277|                     device.disconnect()
+ 278|                 except Exception:
+ 279|                     logger.exception("Error closing a device after failed initialization")
+ 280|             self._gripper = self._robot = self._model = None
+ 281|             self._is_connected = False
+ 282|             raise
+ 283| 
+ 284|     def _connect_devices(self) -> None:
+ 285|         try:
+ 286|             import rby1_sdk as rby
+ 287|         except ImportError as e:
+ 288|             raise ImportError("rby1_sdk is required. Install it from the RB-Y1 SDK.") from e
+ 289| 
+ 290|         logger.info(f"Connecting to RB-Y1 at {self._config.address} ...")
+ 291| 
+ 292|         # 0. Resolve the model and firmware version. When either is "auto" this
+ 293|         #    probes the robot via rby1-sdk; the version selects the ready pose.
+ 294|         self._resolved_model, self._resolved_version = model_probe.resolve_model_version(
+ 295|             self._config.model,
+ 296|             self._config.version,
+ 297|             self._config.address,
+ 298|             self._config.connect_timeout_sec,
+ 299|         )
+ 300|         (
+ 301|             self._ready_body,
+ 302|             self._ready_right,
+ 303|             self._ready_left,
+ 304|             self._ready_head,
+ 305|         ) = ready_pose_for_version(self._resolved_version)
+ 306|         logger.info(
+ 307|             f"Using RB-Y1 model='{self._resolved_model}' "
+ 308|             f"version='{self._resolved_version}'."
+ 309|         )
+ 310| 
+ 311|         # 1. Create and connect.
+ 312|         self._robot = rby.create_robot(self._config.address, self._resolved_model)
+ 313|         if not self._robot.connect():
+ 314|             raise ConnectionError(
+ 315|                 f"Failed to connect to RB-Y1 at {self._config.address}."
+ 316|             )
+ 317| 
+ 318|         # 2. Power and servo on.
+ 319|         if not self._robot.is_power_on(".*"):
+ 320|             if not self._robot.power_on(".*"):
+ 321|                 raise RuntimeError("Failed to power on RB-Y1 actuators.")
+ 322|         if not self._robot.is_servo_on(".*"):
+ 323|             if not self._robot.servo_on(".*"):
+ 324|                 raise RuntimeError("Failed to servo on RB-Y1 motors.")
+ 325| 
+ 326|         # 3. Leave fault recovery to the operator.
+ 327|         cm_state = self._robot.get_control_manager_state()
+ 328|         if cm_state.state in (
+ 329|             rby.ControlManagerState.State.MajorFault,
+ 330|             rby.ControlManagerState.State.MinorFault,
+ 331|         ):
+ 332|             raise RuntimeError("Controller fault: inspect hardware before manual recovery")
+ 333|         # EE mode runs the Cartesian impedance solver at teleop speeds and
+ 334|         # needs the unlimited mode (as the VR teleoperator previously used).
+ 335|         if not self._robot.enable_control_manager(
+ 336|             unlimited_mode_enabled=(self._config.action_mode == "ee")
+ 337|         ):
+ 338|             raise RuntimeError("Failed to enable control manager")
+ 339| 
+ 340|         # 4. Cache the model (joint index arrays) and URDF velocity / acceleration
+ 341|         #    limits from the dynamics model.
+ 342|         self._model = self._robot.model()
+ 343|         dyn_model = self._robot.get_dynamics()
+ 344|         dyn_state = dyn_model.make_state([], self._model.robot_joint_names)
+ 345|         self._max_qdot = dyn_model.get_limit_qdot_upper(dyn_state)
+ 346|         self._max_qddot = dyn_model.get_limit_qddot_upper(dyn_state)
+ 347|         # The wrist (last arm joint) needs extra velocity headroom in impedance mode.
+ 348|         if self._config.use_impedance:
+ 349|             scale = self._config.wrist_velocity_limit_scale
+ 350|             self._max_qdot[self._model.right_arm_idx[-1]] *= scale
+ 351|             self._max_qdot[self._model.left_arm_idx[-1]] *= scale
+ 352|         logger.info(
+ 353|             f"URDF limits loaded: max_qdot range=[{self._max_qdot.min():.2f}, "
+ 354|             f"{self._max_qdot.max():.2f}] rad/s, max_qddot range=["
+ 355|             f"{self._max_qddot.min():.2f}, {self._max_qddot.max():.2f}] rad/s^2 "
+ 356|             f"(acc scale={self._config.acceleration_limit_scale}x)"
+ 357|         )
+ 358| 
+ 359|         # 4b. In EE mode, prepare a forward-kinematics state so the observation
+ 360|         #     can report the end-effector pose of each group.
+ 361|         if self._config.action_mode == "ee":
+ 362|             self._dyn_robot = dyn_model
+ 363|             self._fk_state = dyn_model.make_state(
+ 364|                 _FK_LINKS, self._model.robot_joint_names
+ 365|             )
+ 366| 
+ 367|         # 5. Open the command stream (priority=1). This stream owns the arms,
+ 368|         #    the gripper and the mobile base for both teleoperation (the
+ 369|         #    teleoperator only produces actions) and replay / policy inference.
+ 370|         self._stream = self._robot.create_command_stream(priority=1)
+ 371|         self._last_ee_targets = None
+ 372| 
+ 373|         # 6. Power the tool flanges and home the Dynamixel grippers.
+ 374|         if self._config.use_gripper:
+ 375|             self._robot.set_tool_flange_output_voltage("right", 12)
+ 376|             self._robot.set_tool_flange_output_voltage("left", 12)
+ 377|             time.sleep(0.5)  # allow the capacitors to stabilise
+ 378|             self._gripper = Rby1Gripper()
+ 379|             self._gripper.connect()
+ 380|         else:
+ 381|             logger.info(
+ 382|                 "Gripper disabled (use_gripper=False) - skipping flange power and gripper init."
+ 383|             )
+ 384| 
+ 385|         # 7. Connect cameras.
+ 386|         for cam in self.cameras.values():
+ 387|             cam.connect()
+ 388| 
+ 389|         self._is_connected = True
+ 390|         self.configure()
+ 391|         logger.info(f"{self} connected.")
+ 392| 
+ 393|         # 8. Move to the ready pose before inference begins.
+ 394|         if self._config.move_to_ready_on_connect:
+ 395|             self.move_to_ready_pose()
+ 396| 
+ 397|     def disconnect(self) -> None:
+ 398|         if not self.is_connected:
+ 399|             return
+ 400| 
+ 401|         if self._gripper is not None:
+ 402|             self._gripper.disconnect()
+ 403|             self._gripper = None
+ 404| 
+ 405|         for cam in self.cameras.values():
+ 406|             cam.disconnect()
+ 407| 
+ 408|         if self._robot is not None:
+ 409|             self._robot.disable_control_manager()
+ 410|             if self._config.use_gripper:
+ 411|                 self._robot.set_tool_flange_output_voltage("right", 0)
+ 412|                 self._robot.set_tool_flange_output_voltage("left", 0)
+ 413|             self._robot.disconnect()
+ 414|             self._robot = None
+ 415| 
+ 416|         self._model = None
+ 417|         self._stream = None
+ 418|         self._max_qdot = None
+ 419|         self._max_qddot = None
+ 420|         self._is_connected = False
+ 421|         self._action_start_time = None
+ 422|         self._last_ee_targets = None
+ 423|         self._dyn_robot = None
+ 424|         self._fk_state = None
+ 425|         self._resolved_model = None
+ 426|         self._resolved_version = None
+ 427|         logger.info(f"{self} disconnected.")
+ 428| 
+ 429|     # ------------------------------------------------------------------ #
+ 430|     #  Calibration / configuration                                         #
+ 431|     # ------------------------------------------------------------------ #
+ 432| 
+ 433|     def calibrate(self) -> None:
+ 434|         # RB-Y1 uses absolute encoders; no software calibration needed.
+ 435|         pass
+ 436| 
+ 437|     def configure(self) -> None:
+ 438|         if not self.is_connected:
+ 439|             raise DeviceNotConnectedError(f"{self} is not connected.")
+ 440|         # Low-pass filter on joint position commands to reduce jitter.
+ 441|         self._robot.set_parameter("joint_position_command.cutoff_frequency", "5")
+ 442|         logger.info("RB-Y1 configured: cutoff_frequency=5 Hz.")
+ 443| 
+ 444|     def reset(self) -> None:
+ 445|         """Return the enabled arms to the ready pose between record episodes.
+....| (생략)
+ 556|     def get_observation(self) -> dict[str, Any]:
+ 557|         if not self.is_connected:
+ 558|             raise DeviceNotConnectedError(f"{self} is not connected.")
+ 559| 
+ 560|         state = self._robot.get_state()
+ 561|         model = self._model
+ 562|         obs: dict[str, Any] = {}
+ 563| 
+ 564|         # Joint positions (and optional velocities / torques) per enabled group.
+ 565|         self._read_group(obs, state.position, model, "")
+ 566|         if self._config.use_velocity:
+ 567|             self._read_group(obs, state.velocity, model, ".vel")
+ 568|         if self._config.use_torque:
+ 569|             self._read_group(obs, state.torque, model, ".torque")
+ 570| 
+ 571|         # End-effector poses (EE mode): forward kinematics of the enabled groups.
+ 572|         self._read_ee_observation(obs, state)
+ 573| 
+ 574|         # Grippers. Dataset convention is 1.0 = open, 0.0 = closed; Rby1Gripper
+ 575|         # reports 0 = open, 1 = closed, so both sides are flipped here.
+ 576|         if self._config.use_gripper and self._gripper is not None:
+ 577|             gripper_pos = self._gripper.get_positions()  # [right, left], 0=open 1=closed
+ 578|             if self._config.use_right_arm:
+ 579|                 obs["right_gripper_0"] = 1.0 - float(gripper_pos[0])
+ 580|             if self._config.use_left_arm:
+ 581|                 obs["left_gripper_0"] = 1.0 - float(gripper_pos[1])
+ 582| 
+ 583|         # Cameras.
+ 584|         for cam_key, cam in self.cameras.items():
+ 585|             obs[cam_key] = cam.async_read()
+ 586| 
+ 587|         return obs
+ 588| 
+ 589|     def _read_group(
+ 590|         self, obs: dict[str, Any], values: np.ndarray, model: Any, suffix: str
+ 591|     ) -> None:
+ 592|         """Copy the enabled torso / arm joints of ``values`` into ``obs``.
+ 593| 
+ 594|         ``suffix`` is appended to each key (``""`` for positions, ``".vel"`` /
+ 595|         ``".torque"`` for the optional channels).
+ 596|         """
+ 597|         if self._config.use_torso:
+ 598|             torso = values[model.torso_idx]
+ 599|             for i, name in enumerate(TORSO_NAMES):
+ 600|                 obs[f"{name}{suffix}"] = float(torso[i])
+ 601|         if self._config.use_right_arm:
+ 602|             right = values[model.right_arm_idx]
+ 603|             for i, name in enumerate(RIGHT_ARM_NAMES):
+ 604|                 obs[f"{name}{suffix}"] = float(right[i])
+ 605|         if self._config.use_left_arm:
+ 606|             left = values[model.left_arm_idx]
+ 607|             for i, name in enumerate(LEFT_ARM_NAMES):
+ 608|                 obs[f"{name}{suffix}"] = float(left[i])
+ 609| 
+ 610|     def _read_ee_observation(self, obs: dict[str, Any], state: Any) -> None:
+ 611|         """Add the end-effector pose of each enabled group to ``obs``.
+ 612| 
+ 613|         EE mode only: runs forward kinematics on the measured joint positions
+ 614|         and encodes each pose as ``<group>_ee.{x,y,z,wx,wy,wz}`` (the same
+ 615|         rotvec convention as the EE action).
+ 616|         """
+ 617|         if self._config.action_mode != "ee" or self._fk_state is None:
+ 618|             return
+ 619|         self._fk_state.set_q(np.asarray(state.position, dtype=np.float64).copy())
+ 620|         self._dyn_robot.compute_forward_kinematics(self._fk_state)
+ 621|         if self._config.use_torso:
+ 622|             torso_T = self._dyn_robot.compute_transformation(
+ 623|                 self._fk_state, _IDX_BASE, _IDX_TORSO_5
+ 624|             )
+ 625|             obs.update(cb.action_from_pose(torso_T, "torso_ee"))
+ 626|         if self._config.use_right_arm:
+ 627|             right_T = self._dyn_robot.compute_transformation(
+ 628|                 self._fk_state, _IDX_BASE, _IDX_RIGHT_ARM_6
+ 629|             )
+ 630|             obs.update(cb.action_from_pose(right_T, "right_ee"))
+ 631|         if self._config.use_left_arm:
+ 632|             left_T = self._dyn_robot.compute_transformation(
+ 633|                 self._fk_state, _IDX_BASE, _IDX_LEFT_ARM_6
+ 634|             )
+ 635|             obs.update(cb.action_from_pose(left_T, "left_ee"))
+ 636| 
+ 637|     # ------------------------------------------------------------------ #
+ 638|     #  Action                                                              #
+ 639|     # ------------------------------------------------------------------ #
+ 640| 
+ 641|     def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
+ 642|         if not self.is_connected:
+ 643|             raise DeviceNotConnectedError(f"{self} is not connected.")
+ 644| 
+ 645|         try:
+ 646|             import rby1_sdk as rby
+ 647|         except ImportError as e:
+ 648|             raise ImportError("rby1_sdk is required.") from e
+ 649| 
+ 650|         # Report the target after the same software limits used by the
+ 651|         # builders. This is a command, not a measurement of achieved position.
+ 652|         action = dict(action)
+ 653|         if self._config.action_mode == "joint":
+ 654|             for enabled, names, low, high in (
+ 655|                 (self._config.use_right_arm, RIGHT_ARM_NAMES, cb.RIGHT_ARM_Q_MIN, cb.RIGHT_ARM_Q_MAX),
+ 656|                 (self._config.use_left_arm, LEFT_ARM_NAMES, cb.LEFT_ARM_Q_MIN, cb.LEFT_ARM_Q_MAX),
+ 657|             ):
+ 658|                 if enabled:
+ 659|                     targets = np.asarray([action[k] for k in names], dtype=float)
+ 660|                     if targets.shape != (7,) or not np.isfinite(targets).all():
+ 661|                         raise ValueError("Expected seven finite targets per arm")
+ 662|                     action.update(zip(names, np.clip(targets, low, high).tolist(), strict=True))
+ 663|         if self._config.use_gripper:
+ 664|             for key in self._gripper_ft:
+ 665|                 if key in action:
+ 666|                     if not np.isfinite(action[key]):
+ 667|                         raise ValueError("Non-finite gripper target")
+ 668|                     action[key] = float(np.clip(action[key], 0., 1.))
+ 669|         if self._config.action_mode == "ee":
+ 670|             self._send_ee_action(rby, action)
+ 671|         else:
+ 672|             self._send_joint_action(rby, action)
+ 673|         self._send_gripper_action(action)
+ 674|         return action
+ 675| 
+ 676|     def _send_joint_action(self, rby: Any, action: dict[str, Any]) -> None:
+ 677|         """Execute a joint-position action (``action_mode="joint"``)."""
+ 678|         # Start the startup ramp on the first command (after connect() and the
+ 679|         # ready-pose motion are complete).
+ 680|         now = time.monotonic()
+ 681|         if self._action_start_time is None:
+ 682|             self._action_start_time = now
+ 683|             logger.info(
+ 684|                 f"Startup ramp started: minimum_time decreases from "
+ 685|                 f"{self._config.startup_min_time:.2f}s -> "
+ 686|                 f"{self._config.normal_min_time:.2f}s over "
+ 687|                 f"{self._config.startup_ramp_duration:.1f}s."
+ 688|             )
+ 689|         minimum_time = self._ramp_minimum_time(now)
+ 690| 
+ 691|         if self._config.use_impedance:
+ 692|             logger.debug(
+ 693|                 f"[impedance] stiffness={self._config.impedance_stiffness}, "
+ 694|                 f"torque_limit={self._config.impedance_torque_limit}, "
+ 695|                 f"damping={self._config.impedance_damping_ratio}"
+ 696|             )
+ 697| 
+ 698|         # Compose the per-tick command: enabled arms (held limbs are omitted)
+ 699|         # plus the optional mobile-base velocity. Both ride the same priority-1
+ 700|         # stream so they are applied atomically.
+ 701|         body, has_body = cb.build_body_command(
+ 702|             rby,
+ 703|             self._config,
+ 704|             action,
+ 705|             self._model,
+ 706|             self._max_qdot,
+ 707|             self._max_qddot,
+ 708|             minimum_time,
+ 709|         )
+ 710|         cbc = rby.ComponentBasedCommandBuilder()
+ 711|         if has_body:
+ 712|             cbc.set_body_command(body)
+ 713|         if self._config.use_mobile_base:
+ 714|             linear, angular = self._base_velocity_from_action(action)
+ 715|             cbc.set_mobility_command(
+ 716|                 cb.build_mobility_command(rby, linear, angular, minimum_time)
+ 717|             )
+ 718|         self._stream.send_command(
+ 719|             rby.RobotCommandBuilder().set_command(cbc)
+ 720|         )
+....| (생략)
+ 795|     def _send_gripper_action(self, action: dict[str, Any]) -> None:
+ 796|         """Drive the Dynamixel grippers from the action dict.
+ 797| 
+ 798|         Action uses the dataset convention (1=open, 0=closed);
+ 799|         Rby1Gripper.set_positions() expects the hardware convention
+ 800|         (0=open, 1=closed).
+ 801|         """
+ 802|         if not self._config.use_gripper or self._gripper is None:
+ 803|             return
+ 804|         current_gripper = self._gripper.get_positions()
+ 805|         gripper_target = np.array(
+ 806|             [
+ 807|                 1.0 - action.get("right_gripper_0", 1.0)
+ 808|                 if self._config.use_right_arm
+ 809|                 else current_gripper[0],
+ 810|                 1.0 - action.get("left_gripper_0", 1.0)
+ 811|                 if self._config.use_left_arm
+ 812|                 else current_gripper[1],
+ 813|             ]
+ 814|         )
+ 815|         self._gripper.set_positions(gripper_target)
+ 816| 
+ 817|     @staticmethod
+ 818|     def _base_velocity_from_action(action: dict[str, Any]) -> tuple[np.ndarray, float]:
+ 819|         """Extract the SE2 base command (linear xy, yaw rate) from an action."""
+ 820|         linear = np.array(
+ 821|             [action.get("x.vel", 0.0), action.get("y.vel", 0.0)], dtype=np.float64
+ 822|         )
+ 823|         angular = float(action.get("theta.vel", 0.0))
+ 824|         return linear, angular
+ 825| 
+ 826| 
+ 827|     def _ramp_minimum_time(self, now: float) -> float:
+ 828|         """Interpolate ``minimum_time`` from the startup value down to normal.
+ 829| 
+ 830|         A large per-command ``minimum_time`` slows the robot at the start of a

@@ -15,9 +15,9 @@
 | (12/14 2차 검토) 첫 명령 뒤 한계 위반 시 시도 전체가 사라짐 | F8, 보상 0으로 저장한다. 관측 지연·추론 초과·watchdog 상실(`SystemFault`)만 무효로 버린다 | [F8 기록 시험](../rby1_resfit/tests/test_integration.py) |
 | (12/14 2차 검토) 과삽입 여유 2 mm가 코드에 고정됨 | `Limits.over_insertion`으로 옮겼다. 파일럿의 체결 순간 명령 깊이로 정한다 | [과삽입 시험](../rby1_resfit/tests/test_integration.py) |
 | (12/14 2차 검토) 커넥터를 놓치면 그리퍼가 더 닫혀 F2를 못 잡음 | 선택 임계 `Rule.empty`를 추가했다. 기본값은 꺼짐이라 기존 동작과 같다 | [낙하 판정 시험](../rby1_resfit/tests/test_integration.py) |
-| (12/14 실행기) 실장비 실행기 없음 | `robot_run`(dry/base_only/zero/train/eval/ab, 단계 강제), `Rby1Env` 어댑터, `HoldRby1`(hold 1 s, 측정 자세 정지), 운영자 키, `safety.yaml`+로더(null이면 거부), learner 서비스(CUDA 필수), 스냅숏 교환(rsync), 보존 정책. 로봇에서는 아직 돌리지 않았다 | [실행기 테스트](../rby1_resfit/tests/test_executor.py) |
+| (12/14 실행기) 실장비 실행기 없음 | `robot_run`(dry/base_only/zero/train/eval/ab, 단계 강제), `Rby1Env` 어댑터, `HoldRby1`(hold 1 s; 정지는 통합에서 `cancel_control`로 바꿈, ADR-036), 운영자 키, `safety.yaml`+로더(null이면 거부), learner 서비스(CUDA 필수), 스냅숏 교환(rsync), 보존 정책. 로봇에서는 아직 돌리지 않았다 | [실행기 테스트](../rby1_resfit/tests/test_robot_run.py) |
 | (12/14 실행기) 포트 자세 기록과 임계 후보 | `capture_port_pairs`(로봇 상태만 읽음), `pilot_report`의 g_close/g_open/g_empty, step·tracking, 작업공간, over_insertion, d_on/d_off, action_scale 후보와 정렬 시작 손목 각도 분포 | [도구 테스트](../rby1_resfit/tests/test_tools.py) |
-| (12/14 실행기) 회전 residual | 포트 축 1~2개 회전 보정을 config 플래그로 추가(기본 꺼짐). 병진과 회전을 한 번의 DLS로 풀어 서로 끌지 않는다 | [회전 시험](../rby1_resfit/tests/test_executor.py) |
+| (12/14 실행기) 회전 residual | 포트 축 1~2개 회전 보정을 config 플래그로 추가(기본 꺼짐). 병진과 회전을 한 번의 DLS로 풀어 서로 끌지 않는다 | [회전 시험](../rby1_resfit/tests/test_collect.py) |
 | 평가 누락 | 시작 조건별 순서와 정책 배정을 무작위화한다. 무효 시도, 실패 유형, 체결 시간, Wilson 구간, 완전한 짝과 전체 작업 단계별 비율을 나눠 집계한다. | [평가 테스트](../rby1_resfit/tests/test_ab.py) |
 
 ## 직접 확인한 범위

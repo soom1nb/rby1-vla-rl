@@ -11,9 +11,11 @@ learner:
   tau: 0.005
   actor_lr: 0.000005
   critic_lr: 0.0001
-  target_noise: 0.25
-  noise_clip: 1.5
-  exploration_noise: 0.25
+  # Exploration and target-smoothing σ share this one value (ADR-048): the official σ 0.05
+  # in our units. If early real episodes hit F8 often, set 0.25 here and rebuild init.pt.
+  target_noise: &noise 0.5
+  noise_clip: 3.0
+  exploration_noise: *noise
   warmup_scale: 0.5
   # Optional wrist correction (docs/07 §2-1). Off: both empty. To enable, list
   # one or two port axes (0=x, 1=y, 2=z) and approved limits in radians, the

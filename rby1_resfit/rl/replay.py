@@ -127,8 +127,11 @@ class Episode:
         if reward[-1] and (self.truncated or self.failure_code):
             raise ValueError("A timeout or failure cannot be successful")
         if self.failure_code:
-            if self.failure_code not in {"F2", "F3", "F4", "F5", "F6", "F7", "F8"}:
-                raise ValueError("Only F2–F8 are valid insertion failure codes")
+            codes = {"F2", "F3", "F4", "F5", "F6", "F7", "F8"}
+            if self.source in ("evaluation", "mock"):
+                codes.update(("F0", "F1"))  # full-task runs fail before alignment too
+            if self.failure_code not in codes:
+                raise ValueError("Invalid failure code for this episode source")
             if (self.failure_code == "F7") != self.truncated:
                 raise ValueError("F7 must correspond to a timeout")
 
@@ -260,7 +263,7 @@ class Replay:
 def mixed_batch(
     offline: Replay, online: Replay, batch_size: int, rng: np.random.Generator
 ) -> dict[str, np.ndarray]:
-    """ResFiT Algorithm 1, line 12. Draw equal counts from both pools."""
+    """Alg1 L11-12: draw equal counts from both pools."""
     if not _positive_int(batch_size) or batch_size % 2:
         raise ValueError("Symmetric sampling requires a positive even batch size")
     if not offline or not online:
