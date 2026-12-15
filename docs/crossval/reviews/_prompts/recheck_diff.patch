@@ -1,0 +1,1477 @@
+diff --git a/docs/05_data_collection.md b/docs/05_data_collection.md
+index c617f21..b2c7096 100644
+--- a/docs/05_data_collection.md
++++ b/docs/05_data_collection.md
+@@ -71,11 +71,11 @@
+ |---|---|
+ | `a` | 정렬 시작 = 지금까지 저장된 마지막 프레임. 다시 누르면 덮어쓰고 알린다. 리셋 중 또는 마지막 프레임 후 0.5초 이상 지났으면 무시한다. 실장비 정렬 전용 모드에서는 이 키 이후 저장되는 첫 프레임을 0으로 둔다 |
+ | `1` / `0` | 현재 녹화를 성공 / 실패로 끝낸다. 성공에는 정렬 시작 프레임과 후속 관측이 필요하다 |
+ | `→` / `n` | 현재 녹화 또는 리셋을 끝낸다. 성공 판정은 `1`로만 기록한다 |
+ | `←` / `r` | 저장 전 현재 시연과 표시를 버리고 재녹화한다 |
+-| `q` | 녹화 세션을 중단한다. `Esc` 단독 입력은 무시한다(ssh에서 쪼개진 방향키의 ESC 바이트로 녹화가 끊기지 않게 한다) |
++| `q` | 녹화 세션을 중단한다. 녹화 중에 누르면 그 에피소드는 `aborted`다. 판정(`1`/`0`/시간 초과) 뒤 리셋 구간에서 누르면 판정을 유지한 채 저장하고 끝낸다. `Esc` 단독 입력은 무시한다(ssh에서 쪼개진 방향키의 ESC 바이트로 녹화가 끊기지 않게 한다) |
+ 
+ - 전체 모드에서 `a` 없이 저장된 에피소드는 **저장 직후 경고**(벨 포함)를 띄우고, 세션이 끝날 때 목록을 다시 출력한다.
+ - 실장비 정렬 전용 모드는 `a` 입력 전에도 텔레옵으로 로봇을 조작한다. 이 준비 구간은 저장하지 않는다. 준비 시간도 `episode_time_s`에 포함된다. 리셋 구간이라면 `→`로 리셋을 마친 뒤 다음 녹화에서 `a`를 누른다. 모의 정렬 전용 모드만 첫 프레임을 자동 저장한다.
+ - `a`를 누르기 전에 정렬 전용 녹화를 끝내 저장할 프레임이 없으면 세션을 종료한다. 빈 데이터셋 폴더가 생겼으면 다음 세션은 다른 빈 경로에 시작한다.
+ - `q`만 녹화 중단 키다. 로봇 비상정지는 장비 절차를 따른다.
+diff --git a/docs/09_operations_runbook.md b/docs/09_operations_runbook.md
+index a23517b..1af220d 100644
+--- a/docs/09_operations_runbook.md
++++ b/docs/09_operations_runbook.md
+@@ -65,14 +65,14 @@
+ ```bash
+ # [옆PC] cd ~/rb
+ python -m rby1_resfit.rl.learner_service --run ~/rb_runs/<run> --demos ~/rb_runs/<run>/demos --device cuda
+ # [UPC] cd ~/rb   (단계 순서를 어기면 실행기가 거부한다)
+ R="python -m rby1_resfit.executor.robot_run"
+-$R mock --run ~/rb_runs/mock          # 로봇 미접속. 이 코드 버전으로 한 번. dry를 연다
+-C="--run $HOME/rb_runs/<run> --calibration calib/port.npz --init ~/rb_runs/<run>/init.pt --checkpoint-id <id>
++$R mock --run ~/rb_runs/mock          # 로봇 미접속. 이 코드 버전으로 한 번. dry를 연다. 다시 돌리면 뒤 단계 통과가 취소된다
++C="--run $HOME/rb_runs/<run> --calibration calib/port.npz --init $HOME/rb_runs/<run>/init.pt --checkpoint-id <id>
+    --pi05-host <옆PC IP> --config rby1_resfit/configs/robot.local.yaml --real"
+-S="--catalogue ~/rb_runs/<run>/train_starts.json --start-tolerance <m> <rad> <rad> <grip>"   # train·eval은 선택
++S="--catalogue $HOME/rb_runs/<run>/train_starts.json --start-tolerance <m> <rad> <rad> <grip>"   # train·eval은 선택
+ $R dry $C
+ $R base_only $C
+ $R zero $C
+ $R train $C --learner <user>@<옆PC>:~/rb_runs/<run> $S
+ $R eval $C --learner <user>@<옆PC>:~/rb_runs/<run> $S
+diff --git a/docs/10_evaluation_protocol.md b/docs/10_evaluation_protocol.md
+index ccc11d7..0edfa1c 100644
+--- a/docs/10_evaluation_protocol.md
++++ b/docs/10_evaluation_protocol.md
+@@ -96,11 +96,11 @@ python -m rby1_resfit.tools.ab_assign score results/eval
+ - `paired`는 두 결과가 모두 유효한 쌍만 집계한다. `difference_percentage_points`는 100 × (residual만 성공한 쌍 수 − base만 성공한 쌍 수) / 유효한 쌍 수다. 한쪽만 무효면 그 쌍은 비교에서 제외하고 반대쪽의 유효 결과는 개별 정책 집계에 유지한다.
+ - 분모가 0인 성공률·쌍별 차이와 성공 기록이 없는 시간 요약은 `null`이다. 안전 이벤트는 무효까지 포함한 모든 시도에서 집계한다. McNemar 검정과 실행 로그의 보정량 분석은 별도 항목이다.
+ 
+ ### 5-4. 전체 작업
+ 
+-`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, head_grasp, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다.
++`full.csv`는 정렬 구간 A/B와 독립적으로 작성한다. `trial`은 1부터 연속 번호로 유지한다. `policy`는 `base` 또는 `residual`, `executor`는 `sync` 또는 `async`로 기록한다. 유효한 행의 `pickup, head_grasp, handover, approach, align, insert`는 단계별 완료를 나타낸다. 집기·인계만 완료했다면 `1,1,1,0,0,0`을 입력한다. 마지막 단계는 최종 결과와 같아야 한다. 보정이 켜진 경우 `residual_on_step`에 0부터 센 첫 스텝을 기록한다. 게이트가 켜지지 않은 residual 시도는 빈칸으로 두고 그대로 집계한다. 한 `--run`의 `full` 기록은 코드, safety, residual 체크포인트가 하나여야 한다(섞이면 `export_full`이 거부한다).
+ 
+ 동기 실행기의 전체 작업 실행(`robot_run full`)은 판정자의 단계 검토(`review.json`, 키는 영상 폴더 이름, 값의 `through`는 `none` 또는 마지막 완료 단계)와 합쳐 `full.csv`를 만든다. F0/F1 판정과 검토가 어긋나면 거부한다.
+ 
+ ```bash
+ python -m rby1_resfit.executor.evaluation full --run <full_run> --annotations review.json --output full.csv
+diff --git a/docs/12_decisions.md b/docs/12_decisions.md
+index 1ab4be1..35a493a 100644
+--- a/docs/12_decisions.md
++++ b/docs/12_decisions.md
+@@ -308,10 +308,25 @@
+ - 2026-12-15 / 대체 방법 준비 / 사용자 요청(UPC git 여부는 확인 중)
+ - git이 있으면 지금처럼 커밋 + `rby1_resfit` 변경 해시를 쓴다.
+ - git이 없으면 개발 PC에서 배포 전에 `python -m rby1_resfit.tools.deploy_stamp`로 `deploy_stamp.json`(커밋과 `rby1_resfit` 추적 파일의 sha256)을 만들어 함께 복사한다. `robot_run`은 파일을 다시 해시해 모두 같으면 커밋을, 바뀌었거나 새 `.py`가 있으면 `커밋+해시`를 단계 키로 쓴다. 둘 다 없으면 지금처럼 실행을 거부한다.
+ - Claude 구현 선택(사용자가 원하면 뺀다): 커밋하지 않은 변경이 있으면 스탬프를 만들지 않는다. 배포 후 파일 변경을 해시로 잡는다.
+ 
++- 보충(Gemini 교차검증): 코드 버전 해시 범위를 `rby1_resfit`, `rby1-lerobot`, `third_party/lerobot/src`로 넓혔다(config yaml 제외. 설정은 단계 키의 `config` digest로 따로 묶는다).
++
++### ADR-046 Gemini 교차검증 반영(2026-12-15)
++- 2026-12-15 / 반영 / Claude(근거와 처리표: `docs/crossval/resolution.md`)
++- 공식 ResFiT와 다르게 한 것:
++  - 행동 정규화에 `[-1, 1]` clamp를 두지 않는다(`rl/learner.py` `_normalize_action`). 공식(`resfit_q_agent`)은 시뮬레이터 행동 범위에 맞춘 clamp다. 우리 정규화 범위는 성공 시연의 min/max여서, 범위 밖 명령에서 critic 입력이 뭉개지고 actor 기울기가 0이 된다. 관절 명령은 `clip_q`와 관절 한계로 이미 유계다.
++  - π0.5 chunk의 그리퍼 채널을 `[0, 1]`로 자른다(`executor/pi05_client.py` `ChunkPolicy`). 플러그인이 송신 전에 같은 범위로 자르므로(`lerobot_robot_rby1/gripper.py:181`, `rby1.py:807-810`) `a_base`가 실제 명령과 같아진다.
++- 실행 규칙:
++  - 전체 작업 모드는 운영자의 성공 판정이 게이트 실패보다 우선한다. 게이트가 켜지지 않은 채 성공해도 성공으로 기록한다(`full.csv`의 `residual_on_step`은 빈칸).
++  - 첫 명령 뒤 zero 검사 위반과 잘못된 residual은 F8 데이터가 아니라 무효(x)다. 명령을 보낸 뒤 전이를 남기기 전의 정지는 F8로 기록하되 전이는 없다.
++- Claude 구현 선택(사용자가 원하면 뺀다):
++  - safety.yaml 승인자의 자리표시자(mock, tbd, todo, placeholder, none, null, approver, `<…>`, `결정 필요`)를 거부하고, 승인일은 ISO 날짜만 받는다.
++  - 녹화 리셋 구간에서 누른 `q`는 이미 내린 판정을 유지한다.
++  - learner 교환의 ssh는 BatchMode, 접속 10 s 제한으로 돈다.
++
+ ## 2. 미결 질문
+ 
+ | # | 질문 | 담당 | 기한 | 관련 |
+ |---|---|---|---|---|
+ | ~~Q1~~ | `insert_hand` 좌/우 → **해결: 왼손 삽입**(ADR-020) | – | – | `docs/04` §1 |
+diff --git a/rby1_resfit/README.md b/rby1_resfit/README.md
+index c0ff87e..bed916d 100644
+--- a/rby1_resfit/README.md
++++ b/rby1_resfit/README.md
+@@ -79,17 +79,17 @@ python -m rby1_resfit.executor.run shadow --checkpoint "$run/step_01.pt" \
+ 
+ ## 6. 실장비 실행기
+ 
+ [실행기](executor/robot_run.py)는 `mock` → `dry` → `base_only` → `zero` → `train`·`eval`·`ab`·`full` 순서만 허용한다(ADR-039, ADR-043). `mock`은 로봇에 접속하지 않고 이 코드 버전으로 모든 송신 단계를 대역으로 한 번 돌려 `dry`를 연다. 앞 단계 통과 기록이 없거나 [safety.yaml](configs/safety.yaml)에 빈 값(null)이 있으면 시작하지 않는다. 접속 단계(dry 포함)는 `--real`, robot.yaml `executor.allow_real: true`, safety.yaml 승인자·날짜가 모두 필요하다. 실로봇 `ab`는 평가용 시작 자세 목록(`--catalogue`, `--start-tolerance`)이 필요하다(ADR-044). UPC에 git이 없으면 배포 전에 `python -m rby1_resfit.tools.deploy_stamp`로 코드 버전 스탬프를 만든다(ADR-045). 단계 기준과 정지 절차는 [안전 §0, §2](../docs/08_safety.md), 키와 명령 예는 [런북](../docs/09_operations_runbook.md), A/B와 전체 작업 기록은 [평가 §5](../docs/10_evaluation_protocol.md)에 있다. learner는 옆PC GPU에서 [learner 서비스](rl/learner_service.py)로 돈다(CUDA 필수).
+ 
+-로봇 없이 확인하는 명령이다. 모의 기록은 `dry`만 열고 실장비 단계 기록은 남기지 않는다.
++로봇 없이 확인하는 명령이다. `mock`은 `runs/stage_log.jsonl`에 기록되어 `dry`를 연다. 같은 코드로 `mock`을 다시 돌리면 그 뒤 단계(`dry`, `base_only`, `zero`) 통과가 취소된다. 증거 파일이 지워지면 통과로 치지 않으므로 `--run`은 재부팅에도 남는 경로에 둔다.
+ 
+ ```bash
+ # [개발PC 또는 UPC] cd <레포 루트>
+ ./verify.sh                                                   # 단위 테스트 + 완료 기준 1~10(docs/merge/verify_result.md)
+ python -m rby1_resfit.e2e 7                                   # 완료 기준 하나만
+-python -m rby1_resfit.executor.robot_run mock --run "$(mktemp -d)"   # 송신 단계 전부를 대역으로 한 번
++python -m rby1_resfit.executor.robot_run mock --run ~/rb_runs/mock   # 송신 단계 전부를 대역으로 한 번
+ d=$(mktemp -d)/mock
+ python -m rby1_resfit.executor.robot_run mock-setup --output "$d"
+ C="--mock --calibration $d/port.npz --safety $d/safety.yaml --init $d/init.pt"
+ python -m rby1_resfit.executor.robot_run base_only $C --run "$d/base" --mock-verdicts 1,05
+ python -m rby1_resfit.executor.robot_run train $C --run "$d/train" --learner "$d/learner" --demos "$d/demos" \
+diff --git a/rby1_resfit/data/precompute_base_actions.py b/rby1_resfit/data/precompute_base_actions.py
+index 064e7a9..60a4a8e 100644
+--- a/rby1_resfit/data/precompute_base_actions.py
++++ b/rby1_resfit/data/precompute_base_actions.py
+@@ -143,20 +143,18 @@ def main():
+     p.add_argument("--calibration", required=True, type=Path)
+     p.add_argument("--checkpoint-id", required=True)
+     p.add_argument("--host", default="127.0.0.1")
+     p.add_argument("--port", type=int, default=5555)
+     p.add_argument("--rl-config", type=Path, default=RL_CONFIG, help="rotation_axes must match the learner")
+-    p.add_argument("--safety", type=Path, help="safety.yaml: its gate thresholds (default: Rule())")
++    p.add_argument("--safety", type=Path, default=RL_CONFIG.with_name("safety.yaml"), help="gate thresholds")
+     args = p.parse_args()
+     import yaml
+ 
+-    axes = tuple(yaml.safe_load(args.rl_config.read_text())["learner"].get("rotation_axes", ()))
+-    rule = None
+-    if args.safety:
+-        from ..safety.config import load_safety
++    from ..safety.config import load_safety
+ 
+-        rule = load_safety(args.safety).rule
++    axes = tuple(yaml.safe_load(args.rl_config.read_text())["learner"].get("rotation_axes", ()))
++    rule = load_safety(args.safety).rule
+     port = Port.load(args.calibration)
+     infer = Pi05(args.host, args.port, checkpoint_id=args.checkpoint_id)
+     infer.ping()
+     manifest = build(
+         args.root, args.output, port, infer, args.checkpoint_id, meta_dir=args.meta_dir, rotation_axes=axes, rule=rule
+diff --git a/rby1_resfit/data/qa_episodes.py b/rby1_resfit/data/qa_episodes.py
+index fcb76c6..0d617dc 100644
+--- a/rby1_resfit/data/qa_episodes.py
++++ b/rby1_resfit/data/qa_episodes.py
+@@ -117,10 +117,25 @@ def _load_v3(root: Path) -> tuple[dict, list[dict]]:
+     if last != info["total_frames"]:
+         raise ValueError("inconsistent v3 frame count")
+     return info, records
+ 
+ 
++def _task_index(root: Path, tasks: list) -> int:
++    """The episode's own task index: with more than one prompt in a dataset it is not 0 (D-05)."""
++    import pandas as pd
++
++    path = root / "meta/tasks.parquet"
++    if not path.is_file():
++        return 0
++    table = pd.read_parquet(path)
++    names = table["task"] if "task" in table.columns else table.index
++    found = [int(i) for name, i in zip(names, table["task_index"], strict=True) if [name] == list(tasks)]
++    if len(found) != 1:
++        raise ValueError("episode task missing from meta/tasks.parquet")
++    return found[0]
++
++
+ def read_frames(root: Path, rec: dict):
+     """Read by original ID. An approved episode may start midway through a shard."""
+     import pyarrow.parquet as pq
+ 
+     chunk, file = rec["data/chunk_index"], rec["data/file_index"]
+@@ -130,11 +145,11 @@ def read_frames(root: Path, rec: dict):
+     if (
+         len(frames) != n
+         or not np.array_equal(frames["frame_index"], np.arange(n))
+         or not np.array_equal(frames["index"], np.arange(n) + rec["dataset_from_index"])
+         or not np.allclose(frames["timestamp"], np.arange(n) / 30, atol=1e-5, rtol=0)
+-        or not np.all(np.asarray(frames["task_index"]) == 0)
++        or not np.all(np.asarray(frames["task_index"]) == _task_index(root, rec["tasks"]))
+     ):
+         raise ValueError("inconsistent parquet indices or timestamps")
+     for key in ("observation.state", "action"):
+         values = np.asarray(frames[key].to_pylist(), dtype=float)
+         if values.shape != (n, 16) or not np.isfinite(values).all():
+diff --git a/rby1_resfit/data/stage_recorder.py b/rby1_resfit/data/stage_recorder.py
+index 6d341ff..f03429e 100644
+--- a/rby1_resfit/data/stage_recorder.py
++++ b/rby1_resfit/data/stage_recorder.py
+@@ -139,11 +139,11 @@ class StageRecorder:
+             self._cur = EpisodeState()
+ 
+     def begin_save(self, episode_index: int) -> EpisodeState:
+         with self._lock:
+             ep = self._cur
+-            if self.events.get("stop_recording"):
++            if self.events.get("stop_recording") and not self._kept(ep):
+                 ep.outcome = "aborted"
+             ep.index = episode_index
+             self._cur = EpisodeState()
+             return ep
+ 
+@@ -219,18 +219,27 @@ class StageRecorder:
+             not self._resetting
+             and self._cur.frames > 0
+             and now - self._cur.last_frame_time < self.active_window_s
+         )
+ 
++    def _kept(self, ep: EpisodeState) -> bool:
++        return self._resetting and ep.outcome in ("success", "failure", "timeout")
++
+     def on_key(self, ch: str) -> None:
+         now = time.time()
+         with self._lock:
+             control = CONTROLS.get(ch.lower())
+             if control is None and ch not in ("a", "0", "1"):
+                 return
+             if control == "esc":
+                 ch = "q"  # the abort marker understood by QA and edit_stage_meta
++                if self._kept(self._cur):
++                    # Pressed in the reset after a verdict: end the session, keep the saved demo's verdict.
++                    from lerobot.utils.keyboard_input import apply_recording_control
++
++                    apply_recording_control(control, self.events)
++                    return
+             if self._cur.outcome == "success" and ch in ("1", "a"):
+                 return
+             self._cur.keys.append({"key": ch, "wall_time": now, "frame": self._cur.frames - 1})
+             if ch == "a":
+                 self._key_align(now)
+diff --git a/rby1_resfit/executor/episode_runner.py b/rby1_resfit/executor/episode_runner.py
+index bc75122..58efd7f 100644
+--- a/rby1_resfit/executor/episode_runner.py
++++ b/rby1_resfit/executor/episode_runner.py
+@@ -26,10 +26,14 @@ class Observation:
+ 
+ 
+ TERMINAL = ("success", "F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8")
+ 
+ 
++class SafetyStop(Rejected):
++    """A stop after the first command was sent but before any transition was recorded (F8, no data)."""
++
++
+ class EndAttempt(Exception):
+     """Operator ended the attempt before the next transmission. args[0] is the outcome. Nothing was sent."""
+ 
+ 
+ class Environment(Protocol):
+@@ -119,10 +123,11 @@ def collect(
+     rows, applied, offsets = [], [], []
+     version = learner.updates
+     axes, limit = learner.config.rotation_axes, np.array(learner.config.scale)
+     notes = {} if notes is None else notes
+     stamp = -np.inf
++    sent_before = getattr(env, "sent", 0)
+ 
+     def feedback(sample, previous, sent):
+         nonlocal stamp
+         _validate(sample, model)
+         if not np.isfinite(sample.timestamp) or sample.timestamp <= stamp:
+@@ -144,11 +149,12 @@ def collect(
+         )
+         if real and env.watchdog_active() is not True:
+             raise SystemFault("watchdog unavailable")
+ 
+     # docs/08 §2: a limit stop after the first command is an F8 failure with
+-    # reward 0. Dropping it would hide exactly the residuals that push too hard.
++    # reward 0 on the last sent command. A rejected proposal is not stored: the
++    # buffer action is always a command that was sent (docs/07 buffer tuple).
+     # System faults and rejections before any command still raise.
+     outcome = ""
+     try:
+         for _ in range(rule.n_on):
+             obs = env.observe()
+@@ -163,10 +169,11 @@ def collect(
+                 raise RuntimeError("Do not change actor during an episode")
+             if gate.active and alignment_step is None:
+                 policy.reset()
+                 alignment_step = t
+             base = policy.action(obs.state, obs.images)
++            pause = policy.latency
+             if t == alignment_step or (t - (alignment_step or 0)) % PREFIX == 0:
+                 chunk += 1
+             if policy.latency >= limits.max_pause:
+                 raise SystemFault("policy timeout")
+             try:
+@@ -183,12 +190,13 @@ def collect(
+                         raise Rejected("alignment lost during policy inference")
+                     if gate.active and not was_active:
+                         policy.reset()
+                         alignment_step = t
+                         base = policy.action(obs.state, obs.images)
++                        pause += policy.latency  # both inferences happen without a command in between
+                         chunk = (chunks[-1] if chunks else -1) + 1
+-                        if policy.latency >= limits.max_pause:
++                        if pause >= limits.max_pause:
+                             raise SystemFault("Alignment policy timeout")
+                         if time.monotonic() - obs.timestamp >= limits.max_age:
+                             obs = env.observe()
+                             feedback(obs, previous, previous)
+                             if not gate.update(
+@@ -213,30 +221,33 @@ def collect(
+             if mode == "base_only" or not gate.active:
+                 proposal, dx = base.copy(), np.zeros(len(limit), np.float32)
+             else:
+                 proposal, dx = learner.act(*row, mode=mode, rng=rng)
+             if zero_required and (np.any(dx) or not np.array_equal(proposal, base)):
+-                raise Rejected("Nonzero proposal in zero check")
++                # A code fault, not a limit stop: after the first command it is invalid (x), never F8 data.
++                raise (SystemFault if applied else Rejected)("Nonzero proposal in zero check")
+             if (
+-                not np.array_equal(proposal[:7], base[:7])
++                not np.isfinite(dx).all()
++                or not np.isfinite(proposal).all()
++                or not np.array_equal(proposal[:7], base[:7])
+                 or not np.array_equal(proposal[14:], base[14:])
+                 or np.shape(dx) != limit.shape
+                 or np.any(np.abs(dx) > limit + 1e-8)
+                 or np.max(np.abs(proposal[7:14] - base[7:14]))
+                 > learner.config.clip_q + 1e-6
+             ):
+-                raise Rejected("invalid residual")
++                raise SystemFault("invalid residual")
+             try:
+                 check(
+                     model,
+                     port,
+                     obs,
+                     previous,
+                     proposal,
+                     limits,
+                     age=time.monotonic() - obs.timestamp,
+-                    pause=policy.latency,
++                    pause=pause,
+                 )
+             except SystemFault:
+                 raise
+             except Rejected as exc:
+                 if not applied:
+@@ -292,31 +303,33 @@ def collect(
+                 "F6",
+                 "F7",
+                 "F8",
+             ):
+                 raise ValueError("Unrecognized operator feedback")
+-            if gate.failure and outcome != "F8":
++            if gate.failure and outcome not in ("F8", "success"):  # the operator judges full insertion
+                 outcome = gate.failure
+             if not outcome and t + 1 == max_steps:
+                 outcome = "F7"
+             if outcome:
+                 break
+     except SystemFault:
+         raise
+     except Rejected as exc:
+         # Raised from env.step or the watchdog after a command: a safety stop, never discarded.
+         if not applied:
++            if getattr(env, "sent", 0) > sent_before:
++                raise SafetyStop(str(exc)) from exc
+             raise
+         outcome = "F8"
+         notes["f8_reason"] = str(exc)
+     finally:
+         env.stop()
+     if outcome not in TERMINAL:
+         raise ValueError("Unrecognized operator feedback")
+     if not full_task and outcome in ("F0", "F1"):
+         raise ValueError("Pickup and handover failures require full-task mode")
+-    if outcome == "success" and (
++    if outcome == "success" and not full_task and (
+         alignment_step is None or alignment_step >= len(applied)
+     ):
+         raise ValueError("Success without any alignment action")
+     notes["alignment_step"] = (
+         alignment_step if alignment_step is not None and alignment_step < len(applied) else None
+diff --git a/rby1_resfit/executor/evaluation.py b/rby1_resfit/executor/evaluation.py
+index 458f659..667123e 100644
+--- a/rby1_resfit/executor/evaluation.py
++++ b/rby1_resfit/executor/evaluation.py
+@@ -138,13 +138,16 @@ def export_full(run: Path, output: Path, annotations: dict, mock: bool = False)
+     """A judge confirms the last completed stage after watching both camera feeds.
+ 
+     `annotations` maps each attempt's video folder name to {"through": none|stage, "note": optional}.
+     """
+     rows = []
+-    for record in records(run, "full"):
+-        if record["mock"] != mock:
+-            continue
++    chosen = [r for r in records(run, "full") if r["mock"] == mock]
++    setups = {(r.get("code"), r.get("safety")) for r in chosen}
++    actors = {r.get("actor_sha256") for r in chosen if r["mode"] != "base_only"}
++    if len(setups) > 1 or len(actors) > 1:
++        raise ValueError("Full-task records mix code, safety or residual checkpoints: use one --run per setup")
++    for record in chosen:
+         name = Path(record["front_video"]).parent.name if record.get("front_video") else record["name"]
+         row = dict.fromkeys(ab.FULL, "")
+         row.update(
+             evidence(record),
+             trial=str(len(rows) + 1),
+diff --git a/rby1_resfit/executor/exchange.py b/rby1_resfit/executor/exchange.py
+index 40b0ae9..5124182 100644
+--- a/rby1_resfit/executor/exchange.py
++++ b/rby1_resfit/executor/exchange.py
+@@ -23,10 +23,12 @@ from ..rl.train import digest
+ class TransferError(OSError):
+     """A copy did not complete or arrived changed. Safe to retry."""
+ 
+ 
+ RETRYABLE = (subprocess.CalledProcessError, OSError, json.JSONDecodeError)
++# Fail instead of hanging on a password prompt or an unreachable host; rsync --timeout covers only I/O.
++SSH = "ssh -o BatchMode=yes -o ConnectTimeout=10"
+ 
+ 
+ class Exchange:
+     def __init__(self, remote: str, cache: Path, *, run=subprocess.run):
+         self.remote, self.cache, self._run = str(remote), Path(cache), run
+@@ -43,10 +45,11 @@ class Exchange:
+         if self.ssh:
+             self._run(
+                 [
+                     "rsync",
+                     "-a",
++                    f"--rsh={SSH}",
+                     "--ignore-times",
+                     "--timeout=10",
+                     "--",
+                     source,
+                     str(target),
+@@ -70,10 +73,11 @@ class Exchange:
+             )
+             self._run(
+                 [
+                     "rsync",
+                     "-a",
++                    f"--rsh={SSH}",
+                     "--ignore-times",
+                     "--timeout=10",
+                     "--",
+                     str(path),
+                     dest,
+@@ -92,10 +96,11 @@ class Exchange:
+             dest = f"{self.remote.rstrip('/')}/{name}/"
+             self._run(
+                 [
+                     "rsync",
+                     "-a",
++                    f"--rsh={SSH}",
+                     "--ignore-existing",
+                     "--timeout=10",
+                     "--include=*.npz",
+                     "--exclude=*",
+                     "--",
+@@ -177,10 +182,12 @@ class Exchange:
+         noted = 0.0
+         while not abort():
+             try:
+                 meta, path = self.latest()
+             except RETRYABLE as exc:
++                if deadline is not None and time.monotonic() >= deadline:
++                    raise TimeoutError("Learner snapshot unavailable") from exc
+                 say(f"[exchange] learner 스냅숏을 받지 못했다({type(exc).__name__}: {exc}). {retry:g} s 뒤 다시 시도")
+                 time.sleep(retry)
+                 continue
+             data = torch.load(path, weights_only=True, map_location="cpu")
+             n = meta["episodes"]
+@@ -217,10 +224,12 @@ class Exchange:
+                 os.replace(stream.name, pin)
+             if not sent:
+                 try:
+                     self.sync(online, "online")
+                 except RETRYABLE as exc:
++                    if deadline is not None and time.monotonic() >= deadline:
++                        raise TimeoutError("Online episodes not sent") from exc
+                     say(f"[exchange] 온라인 에피소드를 보내지 못했다({type(exc).__name__}). {retry:g} s 뒤 다시 시도")
+                     time.sleep(retry)
+                     continue
+                 sent = True
+             if len(files) - n <= max_lag:
+diff --git a/rby1_resfit/executor/pi05_client.py b/rby1_resfit/executor/pi05_client.py
+index d4d5e57..6e55e0f 100644
+--- a/rby1_resfit/executor/pi05_client.py
++++ b/rby1_resfit/executor/pi05_client.py
+@@ -135,9 +135,12 @@ class ChunkPolicy:
+             start = time.monotonic()
+             chunk = np.asarray(self.infer(state.copy(), images, self.prompt), dtype=np.float32)
+             self.latency = time.monotonic() - start
+             if chunk.shape != (40, 16) or not np.isfinite(chunk).all():
+                 raise ValueError("Connector π0.5 must return finite [40,16] absolute actions")
++            # The flow output can overshoot the gripper range slightly; the plugin clips it the same way
++            # before sending (lerobot_robot_rby1/gripper.py:181), so a_base matches the command (ADR-046).
++            chunk[:, 14:] = np.clip(chunk[:, 14:], 0.0, 1.0)
+             self.actions = chunk[:PREFIX].copy()
+         a = self.actions[self.index % PREFIX].copy()
+         self.index += 1
+         return a
+diff --git a/rby1_resfit/executor/rby1_env.py b/rby1_resfit/executor/rby1_env.py
+index d1e26a6..4fb9f1a 100644
+--- a/rby1_resfit/executor/rby1_env.py
++++ b/rby1_resfit/executor/rby1_env.py
+@@ -82,12 +82,19 @@ class Rby1Env:
+ 
+     def observe(self) -> Observation:
+         start = self.clock()
+         raw = self.robot.get_observation()
+         sample, count = self.robot.resfit_latest()
+-        if sample is None or count == self._count:
+-            raise SystemFault("no fresh robot state with this observation")
++        tries = 0
++        while sample is None or count == self._count:  # back-to-back reads: wait up to one period
++            if tries == 10:
++                raise SystemFault("no fresh robot state with this observation")
++            tries += 1
++            self.sleep(self.period / 10)
++            start = self.clock()
++            raw = self.robot.get_observation()
++            sample, count = self.robot.resfit_latest()
+         self._count = count
+         arrays = sample.arrays
+         state = np.array([raw[k] for k in JOINTS], dtype=np.float32)
+         self.beat()
+         return Observation(
+@@ -111,23 +118,31 @@ class Rby1Env:
+ 
+     def stop(self) -> None:
+         """Software stop: cancel_control. No-op if nothing was sent since the last stop."""
+         self._tick = None
+         if self._moving:
+-            self._moving = False
+             self.robot.cancel()
++            self._moving = False  # only after a confirmed cancel, so a failed stop is retried
+ 
+     # ----- Watchdog ---------------------------------------------------------------
+ 
+     def arm(self) -> None:
+         """Start the watchdog before real commands. Mock and read-only sessions have none."""
+         if self.is_mock or not self.commands or self.watchdog is not None:
+             return
+         if self.make_watchdog is None:
+             raise Rejected("Real commands need the independent watchdog")
+-        self.watchdog = self.make_watchdog()
+-        self.watchdog.arm()
++        dog = self.make_watchdog()
++        try:
++            dog.arm()
++        except BaseException:
++            try:
++                dog.close()
++            except Exception as exc:  # noqa: BLE001 - the arm failure below is the one to report
++                self.say(f"[run] watchdog 정리 실패: {exc}")
++            raise
++        self.watchdog = dog
+ 
+     def disarm(self) -> None:
+         dog, self.watchdog = self.watchdog, None
+         if dog is not None:
+             dog.close()
+@@ -143,10 +158,12 @@ class Rby1Env:
+     # ----- Commands -----------------------------------------------------------------
+ 
+     def _send(self, command) -> np.ndarray:
+         if not self.commands:
+             raise Rejected("This session does not send commands")
++        if not self.is_mock and not self.allow_real:
++            raise Rejected("Real commands are not enabled for this session")
+         command = finite(command, (16,))
+         if self.watchdog is not None:
+             self.watchdog.require()
+         elif not self.is_mock:
+             raise Rejected("Real commands need an armed watchdog")
+@@ -205,10 +222,13 @@ class Rby1Env:
+             self.stop()
+             raise
+         except Rejected as exc:
+             self.stop()
+             return str(exc)
++        except Exception:
++            self.stop()
++            raise
+         self.stop()
+         return ""
+ 
+     def retreat(self, model, port, limits, distance: float, speed: float) -> str:
+         """Move hand B straight back along port -z by `distance`. Return '' or the reason it stopped."""
+@@ -230,10 +250,17 @@ class Rby1Env:
+         """safety.yaml reset.ready_q for both arms (torso and head stay). '' or the reason it stopped."""
+         return self.move_joints(model, limits, ready_q, speed)
+ 
+     def teleop_until_start(self, teleop, model, limits, *, timeout: float | None = None) -> str:
+         """Leader arm drives the robot until r. Return 'start', 'stop', 'quit' or 'timeout'."""
++        try:
++            return self._teleop(teleop, model, limits, timeout)
++        except Exception:
++            self.stop()
++            raise
++
++    def _teleop(self, teleop, model, limits, timeout):
+         teleop.request_reset()
+         while not teleop.is_reset_complete():
+             if self.operator.quit:
+                 return "quit"
+             self.beat()
+diff --git a/rby1_resfit/executor/robot_run.py b/rby1_resfit/executor/robot_run.py
+index d246fa2..bbc5a71 100644
+--- a/rby1_resfit/executor/robot_run.py
++++ b/rby1_resfit/executor/robot_run.py
+@@ -51,10 +51,11 @@ from ..tools.sample_starts import StartCheck
+ from ..tools.sample_starts import load as load_catalogue
+ from .kinematics import ModelM, Port
+ from .operator import HELP, Operator
+ from .pi05_client import ChunkPolicy, Pi05
+ from .rby1_env import Rby1Env
++from .episode_runner import SafetyStop
+ from .session import load_policy, run_attempt
+ from .stage_detector import StageDetector
+ 
+ REPO = Path(__file__).resolve().parents[2]
+ ROBOT_CONFIG = REPO / "rby1_resfit/configs/robot.yaml"
+@@ -69,31 +70,40 @@ MOCK_PROMPT = "mock left insertion"
+ # and speed rejections of π0.5 proposals are reported but do not fail it.
+ DRY_BLOCKING = ("torque/current",)
+ ZERO_CHECK = "Nonzero proposal in zero check"
+ 
+ 
++CODE_PATHS = ("rby1_resfit", "rby1-lerobot", "third_party/lerobot/src", ":!rby1_resfit/configs/*.yaml")
++
++
+ def code_version() -> str:
+-    """HEAD commit, plus a hash of uncommitted changes under rby1_resfit.
++    """HEAD commit, plus a hash of uncommitted changes (untracked contents included) in the code we run.
+ 
+-    Without git, the deployed stamp (tools/deploy_stamp.py, ADR-045). 'unknown' if neither.
++    Configs are not code: safety.yaml and robot.yaml have their own digests in the stage key.
++    Without a .git folder, the deployed stamp (tools/deploy_stamp.py, ADR-045). 'unknown' if neither.
+     """
+ 
+     def git(*args):
+         return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout
+ 
++    if not (REPO / ".git").exists():
++        return stamped_version(REPO)
+     try:
+         head = git("rev-parse", "HEAD").strip()
+-        changes = git("status", "--porcelain", "--untracked-files=all", "--", "rby1_resfit")
+-        changes += git("diff", "HEAD", "--", "rby1_resfit")
++        changes = git("status", "--porcelain", "--untracked-files=all", "--", *CODE_PATHS)
++        changes += git("diff", "HEAD", "--", *CODE_PATHS)
++        for name in git("ls-files", "--others", "--exclude-standard", "--", *CODE_PATHS).splitlines():
++            changes += name + hashlib.sha256((REPO / name).read_bytes()).hexdigest()
+     except (OSError, subprocess.CalledProcessError):
+         return stamped_version(REPO)
+     return head if not changes else f"{head}+{hashlib.sha256(changes.encode()).hexdigest()[:12]}"
+ 
+ 
+-def stage_key(safety, port: Port, checkpoint_id: str, init: Path | None, mock: bool) -> dict:
++def stage_key(safety, port: Port, checkpoint_id: str, init: Path | None, mock: bool, config: Path | None = None) -> dict:
+     return {"code": code_version(), "safety": safety.digest, "calibration": port.id, "pi05": checkpoint_id,
+-            "init": None if init is None else digest(init), "mock": mock}
++            "init": None if init is None else digest(init), "mock": mock,
++            "config": None if config is None else digest(config)}
+ 
+ 
+ def healthy(stage: str, records: list[dict], safety) -> bool:
+     """Pass criteria of the chain stages. Thresholds come only from safety.yaml (ADR-039)."""
+     if stage == "mock":
+@@ -224,10 +234,11 @@ class Context:
+     ready_at: float | None = None
+     records: Path | None = None
+     starts: dict | None = None  # catalogue references by id
+     tolerance: list | None = None
+     catalogue: str | None = None  # sha256 of the catalogue file
++    blind: bool = False  # ab: console messages never show error text (it could name the policy)
+ 
+     def wait(self, seconds: float = 0.05) -> None:
+         self.env.beat()
+         self.tick(seconds)
+ 
+@@ -267,10 +278,14 @@ def reset(ctx: Context) -> str:
+         return ctx.env.teleop_until_start(ctx.teleop, ctx.model, s.limits)
+     except SystemFault as exc:
+         ctx.env.stop()
+         ctx.say(f"[run] 리셋 중 시스템 오류: {exc}. 정지했다. t로 다시 시도한다")
+         return "stop"
++    except Exception as exc:  # noqa: BLE001 - ADR-040: stop, report, wait for the operator
++        ctx.env.stop()
++        ctx.say(f"[run] 리셋 중 예상하지 못한 오류: {type(exc).__name__}: {exc}. 정지했다. t로 다시 시도한다")
++        return "stop"
+     finally:
+         ctx.env.disarm()
+ 
+ 
+ def wait_start(ctx: Context) -> bool:
+@@ -386,27 +401,36 @@ def attempt(ctx: Context, spec: Spec):
+                     notes=notes,
+                     start_check=check,
+                     video=video,
+                 )
+         finally:
+-            ctx.env.disarm()
++            try:
++                ctx.env.stop()
++            finally:
++                ctx.env.disarm()
+         record["result"] = "x" if ep is None else ""
+         if ep is None:
+             record["reason"] = "operator x/q"
+     except SystemFault as exc:
+         ctx.env.stop()
+         ep = None
+         record.update(result="x", reason=f"system: {exc}", system_fault=True)
++        if str(exc) == ZERO_CHECK:
++            record["zero_check"] = True
++    except SafetyStop as exc:  # a stop right after the first command: F8, nothing to learn from
++        ctx.env.stop()
++        ep = None
++        record.update(result="0", failure_code="F8", f8_reason=str(exc), steps=1, transitions=0)
+     except (TimeoutError, ConnectionError) as exc:  # π0.5 request
+         ctx.env.stop()
+         ep = None
+         record.update(result="x", reason=f"system: {exc}", system_fault=True)
+     except Rejected as exc:  # collect raises it only before the first command
+         record.update(result="not_started", reason=str(exc))
+         if str(exc) == ZERO_CHECK:
+             record["zero_check"] = True
+-        ctx.say(f"[run] 시작하지 않음: {exc}. 리셋 후 다시 r")
++        ctx.say(f"[run] 시작하지 않음: {'사유는 실행 기록에' if ctx.blind else exc}. 리셋 후 다시 r")
+     except Exception as exc:  # noqa: BLE001 - Q6: stop, invalid, keep the session
+         ctx.env.stop()
+         ep = None
+         record.update(result="x", reason=f"error: {type(exc).__name__}: {exc}", system_fault=True)
+     record.update({k: v for k, v in notes.items() if v is not None})
+@@ -414,11 +438,12 @@ def attempt(ctx: Context, spec: Spec):
+     if video.index and video.error is None and not video.worker.is_alive():
+         record.update(video.evidence(root), video_frames=len(video.index))
+     elif not video.index:
+         shutil.rmtree(folder)
+     if record.get("system_fault"):
+-        ctx.say(f"[run] 무효(x)로 기록하고 정지했다: {record['reason']}. 확인한 뒤 t 또는 r")
++        reason = "사유는 실행 기록에" if ctx.blind else record["reason"]
++        ctx.say(f"[run] 무효(x)로 기록하고 정지했다: {reason}. 확인한 뒤 t 또는 r")
+     if ep is not None:
+         ep = confirm(ctx, ep)
+         if ep is None:
+             record.update(result="x", reason="operator x")
+         else:
+@@ -537,11 +562,10 @@ def run_dry(ctx: Context) -> dict:
+         except Rejected as exc:
+             events[str(exc)] += 1
+         ctx.env.pace()
+     observed = len(ages)
+     return {
+-        "stage": "dry",
+         "frames": observed,
+         "events": dict(events),
+         "blocking_events": {k: v for k, v in events.items() if k.startswith("system") or k in DRY_BLOCKING},
+         "age_p99_s": float(np.percentile(ages, 99)) if ages else None,
+         "pause_max_s": max(pauses, default=None),
+@@ -645,11 +669,13 @@ def stage_ab(ctx: Context, plan_dir: Path, checkpoint: Path) -> dict:
+     """
+     from .evaluation import BlindSchedule
+     from .evaluation import records as logged
+ 
+     check_actor(ctx, checkpoint)
+-    binding = {"mock": ctx.mock, "safety": ctx.safety.digest, "calibration": ctx.port.id, "pi05": ctx.key["pi05"],
++    ctx.blind = True
++    binding = {"mock": ctx.mock, "code": ctx.key["code"], "config": ctx.key.get("config"), "prompt": ctx.prompt,
++               "safety": ctx.safety.digest, "calibration": ctx.port.id, "pi05": ctx.key["pi05"],
+                "init": ctx.key["init"], "checkpoint": digest(checkpoint), "max_steps": ctx.safety.max_steps,
+                "catalogue": ctx.catalogue, "tolerance": ctx.tolerance}
+     schedule = BlindSchedule(plan_dir, ctx.starts, binding, logged(ctx.run, "ab"))
+     records = []
+     while schedule.next < len(schedule.key):
+@@ -798,11 +824,11 @@ def build(args, stage: str) -> Context:
+                          "모두 필요하다(ADR-039)")
+     port = Port.load(args.calibration)
+     checkpoint_id = MockPi05.checkpoint_id if args.mock else args.checkpoint_id
+     if not checkpoint_id:
+         raise SystemExit("[run] --checkpoint-id(π0.5 서버가 서빙하는 체크포인트 이름)가 필요하다")
+-    key = stage_key(safety, port, checkpoint_id, args.init, args.mock)
++    key = stage_key(safety, port, checkpoint_id, args.init, args.mock, args.config)
+     catalogue, tolerance = getattr(args, "catalogue", None), getattr(args, "start_tolerance", None)
+     starts = None
+     if (catalogue is None) != (tolerance is None):
+         raise SystemExit("[run] --catalogue와 --start-tolerance(실측 양수 4개)는 함께 쓴다")
+     if stage == "ab" and not args.mock and catalogue is None:
+diff --git a/rby1_resfit/executor/session.py b/rby1_resfit/executor/session.py
+index 4f32475..aae28fe 100644
+--- a/rby1_resfit/executor/session.py
++++ b/rby1_resfit/executor/session.py
+@@ -134,9 +134,10 @@ class FullTaskPreview:
+             return None
+         if active and not was_on:
+             self.policy.reset()
+         base = self.policy.action(obs.state, obs.images)
+         if not active or self.actor is None:
+-            return base, base.copy(), np.zeros(3, np.float32)
++            width = 3 if self.actor is None else len(self.actor.config.scale)
++            return base, base.copy(), np.zeros(width, np.float32)
+         features = self.model.features(obs.q, base, self.port, self.actor.config.rotation_axes)
+         command, dx = self.actor.act(obs.state, base, wrist(obs.images), *features, mode="eval")
+         return base, command, dx
+diff --git a/rby1_resfit/rl/learner.py b/rby1_resfit/rl/learner.py
+index b9b6eff..3fb59f6 100644
+--- a/rby1_resfit/rl/learner.py
++++ b/rby1_resfit/rl/learner.py
+@@ -288,11 +288,13 @@ class Learner:
+         self._norm = {
+             k: torch.tensor(v, dtype=torch.float32, device=self.device) for k, v in asdict(stats).items()
+         }
+ 
+     def _normalize_action(self, command: Tensor) -> Tensor:
+-        return ((command - self._norm["action_center"]) / self._norm["action_half_range"]).clamp(-1, 1)
++        # Not clamped to the demo range: outside it the critic would alias commands and the actor
++        # gradient would vanish. Joint commands stay bounded by clip_q and the joint limits (ADR-046).
++        return (command - self._norm["action_center"]) / self._norm["action_half_range"]
+ 
+     def _tensor(self, data, shape: tuple, name: str) -> Tensor:
+         values = finite_array(data, shape, name)
+         return torch.as_tensor(np.require(values, requirements=["C", "W"]), device=self.device)
+ 
+diff --git a/rby1_resfit/rl/train.py b/rby1_resfit/rl/train.py
+index 55462b9..d46f656 100644
+--- a/rby1_resfit/rl/train.py
++++ b/rby1_resfit/rl/train.py
+@@ -207,10 +207,12 @@ def ingest(trainer, path, index, previous, *, numbered=False):
+ 
+ 
+ def train(demos, online, output, *, resume=None, config=CONFIG, seed=0, device="cpu"):
+     if output.exists() or output.is_symlink():
+         raise FileExistsError(output)
++    if partial := sorted(output.parent.glob(f"{output.stem}.ep*.pt")):
++        raise FileExistsError(f"{partial[0]}: choose a new --output")  # checked before hours of training
+     trainer, demo_hash, previous = prepare(demos, online, resume=resume, config=config, seed=seed, device=device)
+     files = sorted(online.glob("*.npz"))
+     if len(files) < len(previous):
+         raise ValueError("Online episodes needed to resume are missing")
+     for i, p in enumerate(files):
+diff --git a/rby1_resfit/robot/hold_rby1.py b/rby1_resfit/robot/hold_rby1.py
+index 5a42951..1186c30 100644
+--- a/rby1_resfit/robot/hold_rby1.py
++++ b/rby1_resfit/robot/hold_rby1.py
+@@ -26,13 +26,12 @@ from typing import Any
+ import numpy as np
+ from lerobot_robot_rby1 import command_builders as cb
+ from lerobot_robot_rby1.constants import LEFT_ARM_NAMES, RIGHT_ARM_NAMES
+ 
+ from ..safety.checks import SystemFault
+-from .recording_rby1 import RecordingRby1
++from .recording_rby1 import CUTOFF, RecordingRby1  # noqa: F401 - CUTOFF kept for callers
+ 
+-CUTOFF = "joint_position_command.cutoff_frequency"
+ 
+ 
+ def check_config(config: Any) -> None:
+     """Position-mode joint control of both arms and grippers only (ADR-022)."""
+     wrong = {
+@@ -83,19 +82,10 @@ class HoldRby1(RecordingRby1):
+         if not (np.isfinite(hold_time) and hold_time > 0):
+             raise ValueError("Hold time must be positive")
+         super().__init__(config)
+         self.hold_time = float(hold_time)
+ 
+-    def configure(self) -> None:
+-        value = self._robot.get_parameter(CUTOFF)
+-        try:
+-            ok = float(value) == 5.0
+-        except (TypeError, ValueError):
+-            ok = False
+-        if not ok:
+-            raise RuntimeError(f"{CUTOFF} is {value!r}, expected 5. This program does not write robot parameters")
+-
+     def restart_ramp(self) -> None:
+         """The next command starts the plugin's slow startup ramp again (teleop takeover)."""
+         self._action_start_time = None
+ 
+     def _limb(self, rby: Any, idx: Any, q: np.ndarray, minimum_time: float, hold: float) -> Any:
+diff --git a/rby1_resfit/robot/recording_rby1.py b/rby1_resfit/robot/recording_rby1.py
+index b030024..a7c92bb 100644
+--- a/rby1_resfit/robot/recording_rby1.py
++++ b/rby1_resfit/robot/recording_rby1.py
+@@ -51,18 +51,31 @@ def _to_epoch(t: Any) -> float:
+ def sample_from_state(state: Any, obs_wall_time: float) -> StateSample:
+     arrays = {name: np.asarray(getattr(state, name), dtype=np.float64).copy() for name in STATE_FIELDS}
+     return StateSample(obs_wall_time, _to_epoch(getattr(state, "timestamp", float("nan"))), arrays)
+ 
+ 
++CUTOFF = "joint_position_command.cutoff_frequency"
++
++
+ class RecordingRby1(Rby1):
+     def __init__(self, config: Any) -> None:
+         super().__init__(config)
+         self._resfit_lock = threading.Lock()
+         self._resfit_last: StateSample | None = None
+         self._resfit_obs_count = 0
+         self._resfit_sent: tuple[int, dict] | None = None
+ 
++    def configure(self) -> None:
++        """Read-only: the plugin's configure() writes the 5 Hz cutoff to the robot DB. Check it instead."""
++        value = self._robot.get_parameter(CUTOFF)
++        try:
++            ok = float(value) == 5.0
++        except (TypeError, ValueError):
++            ok = False
++        if not ok:
++            raise RuntimeError(f"{CUTOFF} is {value!r}, expected 5. This program does not write robot parameters")
++
+     def _send_command(self, command: dict) -> dict:
+         return super().send_action(command)
+ 
+     def send_action(self, action: dict) -> dict:
+         # Older UPC plugins return the input even when the SDK builder clips it.
+diff --git a/rby1_resfit/safety/config.py b/rby1_resfit/safety/config.py
+index 6a4dfe2..43e2659 100644
+--- a/rby1_resfit/safety/config.py
++++ b/rby1_resfit/safety/config.py
+@@ -3,10 +3,11 @@
+ from __future__ import annotations
+ 
+ import hashlib
+ import json
+ from dataclasses import dataclass
++from datetime import date
+ from math import isfinite
+ from pathlib import Path
+ 
+ import numpy as np
+ import yaml
+@@ -15,10 +16,11 @@ from ..executor.stage_detector import Rule
+ from .checks import Limits
+ 
+ DEFAULT = Path(__file__).resolve().parents[1] / "configs/safety.yaml"
+ UNAPPROVED = ("approved_by", "approved_date")
+ MOCK_APPROVER = "mock"
++PLACEHOLDERS = (MOCK_APPROVER, "tbd", "todo", "placeholder", "none", "null", "approver")
+ 
+ 
+ class Incomplete(ValueError):
+     """Undecided ([결정 필요]) entries remain in safety.yaml."""
+ 
+@@ -74,14 +76,15 @@ class Safety:
+     digest: str
+     path: str
+ 
+     @property
+     def approved(self) -> bool:
+-        return bool(self.approved_by and str(self.approved_by).strip() and self.approved_date)
++        return isinstance(self.approved_by, str) and bool(self.approved_by.strip()) and _iso(self.approved_date)
+ 
+     def require_approval(self) -> None:
+-        if not self.approved or str(self.approved_by).strip() == MOCK_APPROVER:
++        name = str(self.approved_by).strip().lower()
++        if not self.approved or name in PLACEHOLDERS or "<" in name or "결정 필요" in name:
+             raise Incomplete(list(UNAPPROVED))
+ 
+     def check_learner(self, config) -> None:
+         """The checkpoint's residual limits must be the approved ones."""
+         r = self.residual
+@@ -93,10 +96,18 @@ class Safety:
+         )
+         if not same:
+             raise ValueError("Learner residual limits differ from safety.yaml residual (approval required)")
+ 
+ 
++def _iso(value) -> bool:
++    try:
++        date.fromisoformat(str(value).strip())
++    except ValueError:
++        return False
++    return True
++
++
+ def _missing(node, prefix="") -> list[str]:
+     if node is None:
+         return [prefix.rstrip(".")]
+     if isinstance(node, dict):
+         return [m for k, v in node.items() for m in _missing(v, f"{prefix}{k}.")]
+@@ -151,11 +162,11 @@ def load_safety(path: Path | str = DEFAULT) -> Safety:
+         _number(lim["max_age_s"], "max_age_s"),
+         _number(lim["max_pause_s"], "max_pause_s"),
+         _number(lim["over_insertion_m"], "over_insertion_m"),
+     )
+     empty = gate["empty"]
+-    if empty == "off":
++    if empty is False or empty == "off":  # YAML 1.1 reads a bare off as false
+         empty = None
+     elif empty is not None:
+         empty = _number(empty, "gate.empty")
+     for name in ("n_on", "n_off", "max_steps"):
+         if type(gate[name]) is not int or gate[name] < 1:
+@@ -170,10 +181,12 @@ def load_safety(path: Path | str = DEFAULT) -> Safety:
+         empty,
+     )
+     axes = res["rotation_axes"]
+     if not isinstance(axes, list) or not isinstance(res["rotation_scale_rad"], list):
+         raise ValueError("residual.rotation_axes and rotation_scale_rad must be lists ([] = off)")
++    if any(type(a) is not int or a not in (0, 1, 2) for a in axes) or len(set(axes)) != len(axes):
++        raise ValueError("residual.rotation_axes must list distinct axes from 0, 1, 2")
+     residual = Residual(
+         tuple(_vector(res["action_scale_m"], 3, "action_scale_m").tolist()),
+         _number(res["clip_q_rad"], "clip_q_rad"),
+         tuple(int(a) for a in axes),
+         tuple(_vector(res["rotation_scale_rad"], len(axes), "rotation_scale_rad").tolist()),
+diff --git a/rby1_resfit/safety/watchdog.py b/rby1_resfit/safety/watchdog.py
+index 0f191d5..5513bd2 100644
+--- a/rby1_resfit/safety/watchdog.py
++++ b/rby1_resfit/safety/watchdog.py
+@@ -89,10 +89,12 @@ class Watchdog:
+             time.sleep(0.005)
+         self.require()
+ 
+     def require(self):
+         now = time.monotonic()
++        if self.status.value < -1 or (self.child.pid is not None and not self.child.is_alive()):
++            raise SystemFault("Watchdog failed or its stop was not confirmed")  # never hidden by a stop key
+         if self.status.value in (-1, 2) or self.interrupt.is_set():
+             raise Rejected("Operator stop or joint load limit exceeded")
+         if (
+             self.status.value != 1
+             or not self.child.is_alive()
+@@ -107,7 +109,10 @@ class Watchdog:
+ 
+     def close(self):
+         self.disarm.set()
+         if self.child.pid is not None:
+             self.child.join(2)
++            if self.child.is_alive():  # a leftover monitor could cancel a later attempt's control
++                self.child.terminate()
++                self.child.join(2)
+             if self.child.exitcode != 0 or self.status.value < -1:
+                 raise SystemFault("Watchdog connection, heartbeat or stop failed")
+diff --git a/rby1_resfit/tests/crossval_gemini/__init__.py b/rby1_resfit/tests/crossval_gemini/__init__.py
+new file mode 100644
+index 0000000..e0c344b
+--- /dev/null
++++ b/rby1_resfit/tests/crossval_gemini/__init__.py
+@@ -0,0 +1 @@
++"""Regression tests for the Gemini cross-validation findings (docs/crossval/resolution.md)."""
+diff --git a/rby1_resfit/tests/crossval_gemini/test_evaluation_records.py b/rby1_resfit/tests/crossval_gemini/test_evaluation_records.py
+new file mode 100644
+index 0000000..8b29890
+--- /dev/null
++++ b/rby1_resfit/tests/crossval_gemini/test_evaluation_records.py
+@@ -0,0 +1,55 @@
++"""I-01 residual rows without a gate start, I-08 mixed full-task setups, I-06 non-finite start errors."""
++
++import json
++import math
++import unittest
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from unittest.mock import patch
++
++import numpy as np
++
++from rby1_resfit.executor.evaluation import export_full
++from rby1_resfit.tests.test_ab import read_sheet, write_sheet
++from rby1_resfit.tools import sample_starts
++from rby1_resfit.tools.ab_assign import FULL, STAGES, full, plan
++from rby1_resfit.tools.sample_starts import StartCheck
++
++
++class EvaluationRecords(unittest.TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++
++    def test_residual_success_without_a_gate_start_is_scored(self):
++        folder = self.root / "evaluation"
++        plan(folder, 1, 9, full_trials=1)
++        sheet = folder / "full.csv"
++        (row,) = read_sheet(sheet)
++        row.update(dict.fromkeys(STAGES, "1"), policy="residual", executor="sync", result="1", failure_code="",
++                   steps=80, residual_on_step="", front_video="cam0", left_video="cam1")
++        write_sheet(sheet, FULL, [row])
++        self.assertEqual(full(sheet)["residual_sync"]["rate"], 1)
++
++    def test_export_full_refuses_mixed_setups(self):
++        run = self.root / "run"
++        run.mkdir()
++        base = {"stage": "full", "result": "1", "mock": True, "safety": "s", "mode": "eval", "actor_sha256": "a"}
++        for change in ({"code": "c2"}, {"safety": "s2"}, {"actor_sha256": "b"}):
++            with self.subTest(change=change):
++                rows = [dict(base, code="c1"), {**base, "code": "c1", **change}]
++                (run / "cycle_log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
++                with self.assertRaisesRegex(ValueError, "mix"):
++                    export_full(run, self.root / "full.csv", {}, mock=True)
++
++    def test_start_errors_stay_json_when_the_deviation_is_not_finite(self):
++        check = StartCheck({}, [0.01, 0.1, 0.1, 0.2], model=None)
++        with patch.object(sample_starts, "deviation", return_value=np.array([math.nan, 0.0, math.inf, 0.0])):
++            with self.assertRaises(Exception):
++                check(None)
++        self.assertEqual(json.loads(json.dumps(check.errors, allow_nan=False)), [[None, 0.0, None, 0.0]])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/rby1_resfit/tests/crossval_gemini/test_learner_io.py b/rby1_resfit/tests/crossval_gemini/test_learner_io.py
+new file mode 100644
+index 0000000..2d905b2
+--- /dev/null
++++ b/rby1_resfit/tests/crossval_gemini/test_learner_io.py
+@@ -0,0 +1,37 @@
++"""C2-01/G-10/M1-01/MB-05 exchange waits and ssh; C2-03 leftover intermediate checkpoints."""
++
++import unittest
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from unittest.mock import patch
++
++from rby1_resfit.executor.exchange import Exchange
++from rby1_resfit.rl.train import train
++
++
++class LearnerIO(unittest.TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++
++    def test_receive_timeout_holds_while_the_snapshot_copy_fails(self):
++        ex = Exchange(str(self.root / "learner"), self.root / "cache")
++        with patch.object(Exchange, "latest", side_effect=OSError("unreachable")):
++            with self.assertRaisesRegex(TimeoutError, "snapshot"):
++                ex.receive(self.root / "online", {}, timeout=0, retry=0.0, say=lambda _: None)
++
++    def test_rsync_ssh_does_not_prompt_or_hang_on_connect(self):
++        calls = []
++        ex = Exchange("user@host:/abs/run", self.root / "cache", run=lambda args, **_: calls.append(args))
++        ex.push(self.root / "file.json")
++        self.assertIn("--rsh=ssh -o BatchMode=yes -o ConnectTimeout=10", calls[0])
++
++    def test_train_refuses_leftover_intermediate_checkpoints(self):
++        (self.root / "out.ep000010.pt").write_bytes(b"old")
++        with self.assertRaisesRegex(FileExistsError, "ep000010"):
++            train(self.root / "demos", self.root / "online", self.root / "out.pt")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/rby1_resfit/tests/crossval_gemini/test_qa_task_index.py b/rby1_resfit/tests/crossval_gemini/test_qa_task_index.py
+new file mode 100644
+index 0000000..38c5ce1
+--- /dev/null
++++ b/rby1_resfit/tests/crossval_gemini/test_qa_task_index.py
+@@ -0,0 +1,51 @@
++"""D-05/H-01: an episode recorded under the second prompt of a dataset has task_index 1."""
++
++import unittest
++from pathlib import Path
++from tempfile import TemporaryDirectory
++
++import numpy as np
++import pandas as pd
++
++from rby1_resfit.data.qa_episodes import read_frames
++
++
++class QATaskIndex(unittest.TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++        (self.root / "meta").mkdir()
++        pd.DataFrame({"task_index": [0, 1]}, index=pd.Index(["old prompt", "final prompt"], name="task")).to_parquet(
++            self.root / "meta/tasks.parquet"
++        )
++
++    def write(self, task_index):
++        n = 3
++        folder = self.root / "data/chunk-000"
++        folder.mkdir(parents=True, exist_ok=True)
++        pd.DataFrame(
++            {
++                "episode_index": [0] * n,
++                "frame_index": np.arange(n),
++                "index": np.arange(n),
++                "timestamp": np.arange(n) / 30,
++                "task_index": task_index,
++                "observation.state": [np.zeros(16)] * n,
++                "action": [np.zeros(16)] * n,
++            }
++        ).to_parquet(folder / "file-000.parquet")
++        return {"data/chunk_index": 0, "data/file_index": 0, "episode_index": 0, "length": n,
++                "dataset_from_index": 0, "tasks": ["final prompt"]}
++
++    def test_the_episode_task_index_is_accepted(self):
++        self.assertEqual(len(read_frames(self.root, self.write([1, 1, 1]))), 3)
++
++    def test_a_different_or_changing_task_index_is_refused(self):
++        for task_index in ([0, 0, 0], [1, 1, 0]):
++            with self.subTest(task_index=task_index), self.assertRaises(ValueError):
++                read_frames(self.root, self.write(task_index))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/rby1_resfit/tests/crossval_gemini/test_recording_outcome.py b/rby1_resfit/tests/crossval_gemini/test_recording_outcome.py
+new file mode 100644
+index 0000000..ffc2753
+--- /dev/null
++++ b/rby1_resfit/tests/crossval_gemini/test_recording_outcome.py
+@@ -0,0 +1,46 @@
++"""H-05: ESC after a decided demo (e.g. during the reset) ends the session but keeps the verdict."""
++
++import unittest
++from pathlib import Path
++from tempfile import TemporaryDirectory
++
++from rby1_resfit.data.stage_recorder import StageRecorder
++
++
++class RecordingOutcome(unittest.TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.rec = StageRecorder(Path(tmp.name), "full", 30, "task", "left")
++        self.rec.say = lambda msg: None
++        self.rec.start_loop(recording=True, duration=60)
++
++    def record(self, verdict):
++        for key in ("a", verdict):
++            self.rec.on_add_frame()
++            self.rec.on_add_frame()
++            self.rec.on_key(key)
++        self.rec.end_loop()
++        self.rec.start_loop(recording=False, duration=20)
++
++    def test_escape_in_the_reset_keeps_a_decided_outcome(self):
++        for verdict, outcome in (("1", "success"), ("0", "failure")):
++            with self.subTest(outcome=outcome):
++                self.setUp()
++                self.record(verdict)
++                self.rec.on_key("q")
++                self.assertTrue(self.rec.events["stop_recording"])
++                ep = self.rec.begin_save(0)
++                self.assertEqual(ep.outcome, outcome)
++                self.assertNotIn("q", [k["key"] for k in ep.keys])
++
++    def test_escape_before_a_verdict_still_aborts(self):
++        self.rec.on_add_frame()
++        self.rec.on_key("q")
++        ep = self.rec.begin_save(0)
++        self.assertEqual(ep.outcome, "aborted")
++        self.assertIn("q", [k["key"] for k in ep.keys])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/rby1_resfit/tests/crossval_gemini/test_safety_file.py b/rby1_resfit/tests/crossval_gemini/test_safety_file.py
+new file mode 100644
+index 0000000..4810271
+--- /dev/null
++++ b/rby1_resfit/tests/crossval_gemini/test_safety_file.py
+@@ -0,0 +1,61 @@
++"""F2-03, F1-09, F2-05: approval placeholders, gate.empty off, residual axes, limit order."""
++
++import unittest
++from pathlib import Path
++from tempfile import TemporaryDirectory
++
++from rby1_resfit.safety.config import Incomplete, load_safety
++from rby1_resfit.tests.test_safety_config import write_safety
++
++
++class SafetyFile(unittest.TestCase):
++    def setUp(self):
++        self.dir = TemporaryDirectory()
++        self.addCleanup(self.dir.cleanup)
++        self.folder = Path(self.dir.name)
++
++    def test_placeholder_approvals_are_refused(self):
++        for who, when in (
++            ("MOCK", "2026-12-15"),
++            ("  ", "2026-12-15"),
++            ("<APPROVER>", "2026-12-15"),
++            ("TBD", "2026-12-15"),
++            ("[결정 필요]", "2026-12-15"),
++            (True, "2026-12-15"),
++            ("operator", "TBD"),
++            ("operator", "   "),
++        ):
++            with self.subTest(who=who, when=when), self.assertRaises(Incomplete):
++                load_safety(write_safety(self.folder, approved_by=who, approved_date=when)).require_approval()
++        load_safety(write_safety(self.folder, approved_by="operator", approved_date="2026-12-15")).require_approval()
++
++    def test_bare_off_disables_the_empty_check(self):
++        path = write_safety(self.folder)
++        path.write_text(path.read_text().replace("empty: 'off'", "empty: off"))
++        self.assertIn("empty: off", path.read_text())
++        self.assertIsNone(load_safety(path).rule.empty)
++
++    def test_rotation_axes_are_distinct_xyz_indices(self):
++        for axes in ([0, 0], [3], [True]):
++            with self.subTest(axes=axes), self.assertRaisesRegex(ValueError, "rotation_axes"):
++                load_safety(
++                    write_safety(
++                        self.folder,
++                        **{"residual.rotation_axes": axes, "residual.rotation_scale_rad": [0.01] * len(axes)},
++                    )
++                )
++
++    def test_limit_signs_and_order_are_already_checked(self):
++        for change in (
++            {"limits.joint_margin_rad": -0.01},
++            {"limits.max_pause_s": 0.0},
++            {"limits.left_min_m": [0.3, -0.2, -0.2]},
++            {"gate.close": 0.8},
++            {"gate.near_m": 0.1},
++        ):
++            with self.subTest(change=change), self.assertRaises(ValueError):
++                load_safety(write_safety(self.folder, **change))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/rby1_resfit/tests/test_collect.py b/rby1_resfit/tests/test_collect.py
+index 60d0639..9911645 100644
+--- a/rby1_resfit/tests/test_collect.py
++++ b/rby1_resfit/tests/test_collect.py
+@@ -194,12 +194,13 @@ class Collect(unittest.TestCase):
+         ep = self.case.attempt(Scripted(self.model, grips, outcome="F0", steps=2), full_task=True, notes=(notes := {}))
+         self.assertEqual(ep.failure_code, "F0")
+         self.assertIsNone(notes["alignment_step"])
+         with self.assertRaises(ValueError):
+             self.case.attempt(Mock(self.model, "F1", steps=2))
+-        with self.assertRaisesRegex(ValueError, "alignment"):
+-            self.case.attempt(Scripted(self.model, grips, steps=2), full_task=True)
++        ep =self.case.attempt(Scripted(self.model, grips, steps=2), full_task=True, notes=(notes := {}))
++        self.assertEqual((ep.reward[-1], ep.failure_code), (1.0, ""))
++        self.assertIsNone(notes["alignment_step"])
+         with self.assertRaises(ValueError):
+             self.case.attempt(Mock(self.model), mode="explore", full_task=True)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/rby1_resfit/tests/test_rl.py b/rby1_resfit/tests/test_rl.py
+index 453087f..aead259 100644
+--- a/rby1_resfit/tests/test_rl.py
++++ b/rby1_resfit/tests/test_rl.py
+@@ -253,11 +253,11 @@ class LearnerTests(unittest.TestCase):
+         self.addCleanup(hook.remove)
+         b = self.batch
+         agent.update(b)
+ 
+         def norm(array):
+-            return np.clip((array - stats.action_center) / stats.action_half_range, -1, 1)
++            return (array - stats.action_center) / stats.action_half_range
+ 
+         np.testing.assert_allclose(seen["features"][:, -16:], norm(b["base"]), atol=1e-6)
+         # Position spread (2.8 mm) is kept; the tiny rotation spread hits its floor.
+         np.testing.assert_allclose(stats.pose_std[:3], 0.002 * np.sqrt(2), rtol=1e-5)
+         np.testing.assert_allclose(stats.pose_std[3:], 0.01)
+diff --git a/rby1_resfit/tests/test_robot_run.py b/rby1_resfit/tests/test_robot_run.py
+index 6505c1e..6ce8aa2 100644
+--- a/rby1_resfit/tests/test_robot_run.py
++++ b/rby1_resfit/tests/test_robot_run.py
+@@ -188,15 +188,14 @@ class RobotRunTests(unittest.TestCase):
+ 
+     def test_full_task_turns_the_residual_on_after_the_regrasp(self):
+         self.mock("full", "fullrun", "--attempts", 1, "--mock-steps", 25, "--checkpoint", self.files["init.pt"])
+         (record,) = lines(self.root / "fullrun/cycle_log.jsonl")
+         self.assertEqual((record["result"], record["full_task"], record["alignment_step"]), ("1", True, 13))
+-        # Success key before the regrasp ends, then q.
+-        self.mock("full", "fullrun2", "--attempts", 1, "--mock-steps", 8, "--mock-verdicts", "1,q")
+-        early, quit = lines(self.root / "fullrun2/cycle_log.jsonl")
+-        self.assertEqual((early["result"], quit["result"]), ("x", "x"))
+-        self.assertIn("alignment", early["reason"])
++        # The operator judges full insertion: a success before the gate turned on still counts (I-01, E-06).
++        self.mock("full", "fullrun2", "--attempts", 1, "--mock-steps", 8)
++        (early,) = lines(self.root / "fullrun2/cycle_log.jsonl")
++        self.assertEqual((early["result"], early.get("alignment_step")), ("1", None))
+ 
+     def test_full_task_export_requires_stage_review(self):
+         from rby1_resfit.executor.evaluation import export_full
+         from rby1_resfit.tools import ab_assign
+ 
+diff --git a/rby1_resfit/tools/ab_assign.py b/rby1_resfit/tools/ab_assign.py
+index 6279653..d47cbd7 100644
+--- a/rby1_resfit/tools/ab_assign.py
++++ b/rby1_resfit/tools/ab_assign.py
+@@ -115,12 +115,10 @@ def _validate(row, *, full=False):
+         ):
+             raise ValueError(f"Inconsistent full-task stages at trial {trial}")
+         step = row["residual_on_step"]
+         if step and (row["policy"] != "residual" or not step.isdecimal() or int(step) >= int(row["steps"])):
+             raise ValueError(f"Invalid zero-based residual start at trial {trial}")
+-        if not step and row["policy"] == "residual" and row["align"] == "1":
+-            raise ValueError(f"Missing residual start at trial {trial}")
+ 
+ 
+ def _rate(count, n):
+     """Wilson score interval with no continuity correction."""
+     if n == 0:
+diff --git a/rby1_resfit/tools/deploy_stamp.py b/rby1_resfit/tools/deploy_stamp.py
+index e465d1a..a4ae405 100644
+--- a/rby1_resfit/tools/deploy_stamp.py
++++ b/rby1_resfit/tools/deploy_stamp.py
+@@ -1,10 +1,11 @@
+ """Record the deployed commit for a machine without git (UPC fallback for the stage key, ADR-045).
+ 
+ [개발PC] cd ~/rby1-vla-rl: python -m rby1_resfit.tools.deploy_stamp
+ Then copy the checkout with deploy_stamp.json to the UPC. Without git, robot_run reads the
+-stamp and hashes the files again: unchanged files give the commit, any change gives commit+hash.
++stamp and hashes the files again (rby1_resfit, the RB-Y1 plugins and LeRobot sources, configs
++excluded): unchanged files give the commit, any change gives commit+hash.
+ """
+ 
+ from __future__ import annotations
+ 
+ import argparse
+@@ -13,24 +14,25 @@ import json
+ import subprocess
+ from pathlib import Path
+ 
+ REPO = Path(__file__).resolve().parents[2]
+ STAMP = REPO / "deploy_stamp.json"
+-PACKAGE = "rby1_resfit"
++PACKAGES = ("rby1_resfit", "rby1-lerobot", "third_party/lerobot/src")
++CONFIGS = ":!rby1_resfit/configs/*.yaml"  # configs have their own digests in the stage key
+ 
+ 
+ def _sha256(path: Path) -> str:
+     return hashlib.sha256(path.read_bytes()).hexdigest()
+ 
+ 
+ def write(repo: Path = REPO, output: Path | None = None) -> dict:
+     def git(*args):
+         return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
+ 
+-    if git("status", "--porcelain", "--untracked-files=all", "--", PACKAGE).strip():
+-        raise SystemExit(f"[stamp] {PACKAGE}에 커밋하지 않은 변경이 있다. 커밋한 뒤 다시 만든다")
+-    files = {name: _sha256(repo / name) for name in git("ls-files", "--", PACKAGE).splitlines()}
++    if git("status", "--porcelain", "--untracked-files=all", "--", *PACKAGES, CONFIGS).strip():
++        raise SystemExit(f"[stamp] {', '.join(PACKAGES)}에 커밋하지 않은 변경이 있다. 커밋한 뒤 다시 만든다")
++    files = {name: _sha256(repo / name) for name in git("ls-files", "--", *PACKAGES, CONFIGS).splitlines()}
+     stamp = {"commit": git("rev-parse", "HEAD").strip(), "files": files}
+     path = output or repo / STAMP.name
+     path.write_text(json.dumps(stamp, indent=1, sort_keys=True) + "\n")
+     return stamp
+ 
+@@ -44,14 +46,15 @@ def stamped_version(repo: Path = REPO) -> str:
+             return "unknown"
+         current = {}
+         for name in files:
+             path = repo / name
+             current[name] = _sha256(path) if path.is_file() else None
+-        for path in (repo / PACKAGE).rglob("*.py"):
+-            name = path.relative_to(repo).as_posix()
+-            if name not in files and "__pycache__" not in path.parts:
+-                current[name] = _sha256(path)
++        for package in PACKAGES:
++            for path in (repo / package).rglob("*.py"):
++                name = path.relative_to(repo).as_posix()
++                if name not in files and "__pycache__" not in path.parts:
++                    current[name] = _sha256(path)
+     except (OSError, ValueError, KeyError, TypeError):
+         return "unknown"
+     if current == files:
+         return commit
+     changes = json.dumps(sorted(current.items()), sort_keys=True)
+diff --git a/rby1_resfit/tools/sample_starts.py b/rby1_resfit/tools/sample_starts.py
+index d1830b8..1f73402 100644
+--- a/rby1_resfit/tools/sample_starts.py
++++ b/rby1_resfit/tools/sample_starts.py
+@@ -146,11 +146,11 @@ class StartCheck:
+         if np.any(self.tolerances <= 0):
+             raise ValueError("Expected measured positive start tolerances")
+ 
+     def __call__(self, obs):
+         errors = deviation(obs, self.ref, self.model)
+-        self.errors.append(errors.tolist())
++        self.errors.append([float(e) if np.isfinite(e) else None for e in errors])  # the log is strict JSON
+         if not np.isfinite(errors).all() or np.any(errors > self.tolerances):
+             raise Rejected(f"Manual reset outside tolerance [m,rad,rad,grip]: {errors}")
+ 
+ 
+ def main():

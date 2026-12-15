@@ -91,10 +91,12 @@ class Watchdog:
 
     def require(self):
         now = time.monotonic()
-        if self.status.value < -1 or (self.child.pid is not None and not self.child.is_alive()):
+        if self.status.value < -1:
             raise SystemFault("Watchdog failed or its stop was not confirmed")  # never hidden by a stop key
         if self.status.value in (-1, 2) or self.interrupt.is_set():
-            raise Rejected("Operator stop or joint load limit exceeded")
+            raise Rejected("Operator stop or joint load limit exceeded")  # the monitor exits after this stop
+        if self.child.pid is not None and not self.child.is_alive():
+            raise SystemFault("Watchdog exited without a confirmed stop")
         if (
             self.status.value != 1
             or not self.child.is_alive()
