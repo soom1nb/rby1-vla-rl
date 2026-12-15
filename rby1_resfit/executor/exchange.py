@@ -234,23 +234,24 @@ class Exchange:
         return None
 
     def publish_scores(self, run, run_id):
-        """Rebuild from completed alignment evaluations only. Safe to retry."""
+        """Rebuild eval_scores.json from robot_run alignment evaluations of this learner run. Safe to retry."""
         scores = {}
-        for summary in sorted((run / "attempts").glob("evaluation_*/summary.json")):
-            trial = json.loads(summary.read_text())
+        log = run / "cycle_log.jsonl"
+        for line in log.read_text().splitlines() if log.is_file() else []:
+            trial = json.loads(line)
             if (
                 trial.get("learner_id") != run_id
-                or trial["mode"] != "eval"
-                or trial["result"] not in (0, 1)
-                or trial["mock"]
-                or trial["full_task"]
+                or trial.get("stage") != "eval"
+                or trial.get("result") not in ("0", "1")
+                or trial.get("mock")
+                or trial.get("full_task")
             ):
                 continue
             row = scores.setdefault(
                 trial["snapshot"], {"success": 0, "valid": 0, "run_id": run_id}
             )
             row["valid"] += 1
-            row["success"] += trial["result"]
+            row["success"] += trial["result"] == "1"
         with NamedTemporaryFile("w", dir=run, delete=False) as file:
             json.dump(scores, file, indent=2)
         target = run / "eval_scores.json"

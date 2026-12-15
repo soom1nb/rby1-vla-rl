@@ -95,15 +95,15 @@ class ServiceExchangeTests(unittest.TestCase):
         remote = self.root / "learner"
         service, other = self.start(remote), self.start(self.root / "other")
         ex = Exchange(str(remote), self.root / "cache")
-        for i, (run_id, mode, full, mock) in enumerate(((service.run_id, "eval", False, False),
-                                                        (other.run_id, "eval", False, False),
-                                                        (service.run_id, "base_only", False, False),
-                                                        (service.run_id, "eval", True, False),
-                                                        (service.run_id, "eval", False, True))):
-            summary = self.root / f"attempts/evaluation_{i}/summary.json"
-            summary.parent.mkdir(parents=True)
-            summary.write_text(json.dumps({"learner_id": run_id, "mode": mode, "full_task": full, "result": 1,
-                                           "mock": mock, "snapshot": "ep000000.pt"}))
+        with (self.root / "cycle_log.jsonl").open("w") as log:
+            for run_id, stage, full, mock, result in ((service.run_id, "eval", False, False, "1"),
+                                                      (other.run_id, "eval", False, False, "1"),
+                                                      (service.run_id, "base_only", False, False, "1"),
+                                                      (service.run_id, "eval", True, False, "1"),
+                                                      (service.run_id, "eval", False, True, "1"),
+                                                      (service.run_id, "eval", False, False, "x")):
+                log.write(json.dumps({"learner_id": run_id, "stage": stage, "full_task": full, "result": result,
+                                      "mock": mock, "snapshot": "ep000000.pt"}) + "\n")
         for _ in range(2):
             ex.publish_scores(self.root, service.run_id)
         scores = remote / "eval_scores.json"

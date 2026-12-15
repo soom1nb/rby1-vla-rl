@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing as mp
+import os
 import sys
 import time
 import unittest
@@ -369,9 +370,15 @@ class WatchdogTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
-        (self.folder / "load.json").write_text(json.dumps([0.0] * 14))
+        self.load(0.0)
         limits = load_safety(write_safety(self.folder)).limits
         self.dog = Watchdog(str(self.folder), limits, fake_connect)
+
+    def load(self, value):
+        # The child reads this file every 5 ms: replace it atomically.
+        tmp = self.folder / "load.tmp"
+        tmp.write_text(json.dumps([value] * 14))
+        os.replace(tmp, self.folder / "load.json")
 
     def cancels(self):
         path = self.folder / "cancels"
@@ -386,7 +393,7 @@ class WatchdogTests(unittest.TestCase):
     def test_overload_cancels_control_in_the_child(self):
         self.dog.arm()
         self.dog.beat()
-        (self.folder / "load.json").write_text(json.dumps([50.0] * 14))
+        self.load(50.0)
         self.assertTrue(self.wait(lambda: self.dog.status.value == -1))
         with self.assertRaises(Rejected) as caught:
             self.dog.require()
