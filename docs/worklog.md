@@ -115,3 +115,20 @@
 
 ### 다음 할 일
 - Gemini 교차검증(Step 6), 리셋 자세 값(safety.yaml reset) 확정, UPC에 git 설치 확인(단계 키), 12/15 파일럿 데이터로 QA·변환 확인.
+
+## 2026-12-15 (화) — Gemini 교차검증(Step 6)
+
+### 한 일
+- verify를 깨끗한 HEAD에서 다시 돌렸다(149 OK, e2e 10/10). GEMINI_CROSSVAL §2가 최종 사양과 같은지, 임의 값들이 어디서 import되는지 확인했다.
+- Pass 1(12개 영역, P0 23·P1 55), Pass 2(4회), Pass 3 수정(733e44c~bcaf8c1, 수정마다 관련 테스트만), recheck(exit 0)를 진행했다. 처리표는 `docs/crossval/resolution.md`, 회귀 테스트는 `rby1_resfit/tests/crossval_gemini/`에 있다.
+- 사용자 결정을 반영했다: 지시문 혼합 QA 보고, 실로봇 A/B 시작 자세 필수, actor 매 에피소드 갱신, CLAUDE.md 지시문, UPC git 대체(deploy_stamp).
+- recheck가 찾은 R-01(watchdog 한계 정지가 무효로 분류되는 회귀)을 고쳤다(테스트 미실행).
+
+### 결정
+- ADR-044~046.
+
+### 다음 할 일
+- [ ] 전체 `./verify.sh`를 한 번 돌린다(교차검증 수정 뒤 미실행)
+- [ ] 미수정 P1을 테스트와 함께 고친다: R-02, E-08, M3-01, M3-03, M2-02, F2-13
+- [ ] [결정 필요]: dry 호밍, 변환기 지시문 혼합, noise_clip, 전체 작업 박스·max_steps, stages 최소값, 1e-6·텔레옵 스텝
+- [ ] push와 PR(승인 후)
