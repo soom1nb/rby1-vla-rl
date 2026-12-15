@@ -12,7 +12,8 @@
 | 항목 | 값 | 근거 |
 |---|---|---|
 | 손 배치 | 손 A = 오른손(집기, 보드 지지), 손 B = 왼손(정렬, 삽입). config `insert_hand: left` | ADR-020 |
-| 지시문 | `pick up the connector, hand it over to the other hand, and insert it into the port`(하나만) | ADR-021 |
+| 지시문 | `configs/robot.yaml`의 `task_prompt` 하나: `Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand.` | ADR-035 |
+| 이전 지시문 | `legacy_task_prompts`에 적힌 지시문(이전 `pick up the connector, hand it over to the other hand, and insert it into the port`)으로 녹화한 시연도 QA가 받는다. 검수 결과와 v2.1 변환·a_base 사전계산은 최종 지시문을 쓴다 | ADR-042 |
 | 제어 모드 | position 모드(`use_impedance=false`, 공식 기본). 시연과 실행이 같다 | ADR-022 |
 | 단계 키 | 보조자가 녹화 래퍼 터미널(ssh)에서 키를 누른다 | ADR-023 |
 | fps | 30 | ADR-011 |
@@ -143,6 +144,8 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
 - `qa_episodes`는 왼손 삽입, Model M 1.2, 실제 녹화, 명시적 성공, 유효한 정렬 구간과 다음 관측을 확인한다. 16개 관절·그리퍼 순서와 카메라 3개를 검사한다. Parquet과 별도 JSON·NPZ의 길이, 시간, 14개 관절 위치와 실제 프레임 간격을 대조한다. 기존 기본 성공 표시만 있는 기록과 모의·실패·중단·시간 초과·미판정 시연은 제외한다.
 - 출력의 `accepted_ids`와 `excluded`를 §5의 영상 검수 결과와 대조한다. 영상 내용과 체결 성공 판정은 작업자가 확인한다. 채택 0건, 파일 불일치로 변환 중단, 검수 결과 불일치 시 학습을 진행하지 않는다.
 - 변환기도 검수를 다시 수행한다. 원본 v3와 별도 기록은 그대로 보존한다. 새 v2.1 폴더에 연속된 에피소드·프레임 번호, 개별 영상과 선택된 시연의 통계를 쓴다. 영상은 PyAV로 정확한 프레임을 잘라 H.264 CRF 0으로 저장하므로 여유 공간을 확인한다.
+- **지시문 통일(ADR-042)**: 별도 JSON의 `task`가 `task_prompt`이거나 `legacy_task_prompts` 중 하나면 받는다. 그 밖의 지시문은 제외 사유 `task prompt is neither ...`로 제외한다. 받은 시연은 검수 결과에서 `task`를 최종 지시문으로 바꾸고 원래 값을 `recorded_task`에 둔다. 그래서 변환기의 `meta/tasks.jsonl`·`episodes.jsonl`과 RL 사전 계산은 최종 지시문을 쓰고, `meta/resfit_selection.json`의 `recorded_tasks`(원래 지시문별 개수)에 원래 지시문이 남는다. 원본 v3와 별도 JSON은 바꾸지 않는다.
+- 한 v3 데이터셋에 지시문이 둘 이상 섞이면(`total_tasks` > 1) 변환기가 거부한다(`third_party/lerobot_conversion/convert_v3_to_v2.py:155`). 녹화 래퍼는 이어 녹화할 때 지시문이 다르면 시작하지 않고(`record_with_stages.py`의 resume 검사), 로컬 설정의 지시문이 최종 지시문과 다르면 시작하지 않는다.
 - 출력의 `meta/resfit_selection.json`은 원본 ID와 새 ID, 프레임 수, 제외 사유와 Parquet SHA-256을 담는다. OpenPI는 정규화와 학습 때 이 목록과 파일을 대조한다. RL 사전 계산은 **원본 v3와 해당 별도 기록**을 읽어 같은 검수 기준을 적용한다. 온라인 RL의 실패 전이는 별도로 유지한다.
 - 기존 출력·백업·원본을 이동하거나 지우지 않는다. 재변환할 때는 새로운 상위 경로를 `HF_LEROBOT_HOME`으로 지정하고 기존 결과를 보존한다. 학습 통계와 실험 경로는 `docs/06` §2를 따른다.
 

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from zipfile import BadZipFile
 
 import numpy as np
+import yaml
 
 from .validate_samples import validate_samples, validate_timing
 
@@ -21,6 +23,15 @@ JOINTS = [f"{arm}_arm_{i}" for arm in ("right", "left") for i in range(7)] + [
     "right_gripper_0",
     "left_gripper_0",
 ]
+
+
+CONFIG = Path(__file__).resolve().parents[1] / "configs/robot.yaml"
+
+
+def task_prompts(config: Path = CONFIG) -> tuple[str, frozenset[str]]:
+    """The final prompt and the earlier prompts that QA accepts and rewrites to it (ADR-042)."""
+    cfg = yaml.safe_load(Path(config).read_text())
+    return cfg["task_prompt"], frozenset(cfg.get("legacy_task_prompts") or ())
 
 
 def validate_episode(meta: dict, *, require_success: bool = True) -> None:
@@ -63,6 +74,8 @@ class Review:
             "accepted_frames": sum(m["num_frames"] for m in self.approved),
             "accepted_ids": [m["episode_index"] for m in self.approved],
             "excluded": self.excluded,
+            "task": self.approved[0]["task"] if self.approved else None,
+            "recorded_tasks": dict(Counter(m["recorded_task"] for m in self.approved)),
         }
 
 
@@ -134,6 +147,7 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
     )
     info, records = _load_v3(root)
     review = Review(info, records, [], {})
+    final, legacy = task_prompts()
     for rec in records:
         i = rec["episode_index"]
         try:
@@ -147,6 +161,8 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 or meta["torque_file"] != torque_file
             ):
                 raise ValueError("v3/sidecar mismatch")
+            if meta.get("task") != final and meta.get("task") not in legacy:
+                raise ValueError("task prompt is neither task_prompt nor a listed legacy prompt")
             frames = read_frames(root, rec)
             with np.load(folder / torque_file, allow_pickle=False) as z:
                 validate_samples(meta, z)
@@ -155,14 +171,14 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
                 state = np.asarray(frames["observation.state"].to_pylist())
                 if not np.allclose(z["position"][:, arms], state[:, :14], rtol=0, atol=1e-6):
                     raise ValueError("recorded arm positions do not match sidecar")
-            review.approved.append(meta)
+            review.approved.append(dict(meta, task=final, recorded_task=meta["task"]))
         except (OSError, ValueError, KeyError, TypeError, BadZipFile, EOFError) as exc:
             review.excluded[i] = str(exc)
     return review
 
 
 def select_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> list[dict]:
-    """Return approved *original* metadata, in episode_index order."""
+    """Return approved original metadata, in episode_index order, with task set to the final prompt."""
     review = review_episodes(root, meta_dir=meta_dir)
     if not review.approved:
         raise ValueError(f"No eligible demonstrations: {review.excluded}")

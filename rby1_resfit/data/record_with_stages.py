@@ -343,6 +343,8 @@ def main(argv: list[str] | None = None) -> None:
     cfg = yaml.safe_load(Path(stage.get("config", DEFAULT_CONFIG)).expanduser().read_text())
     mock = validate_options(stage, args, cfg)
     mode, task = stage["mode"], cfg["task_prompt"]
+    if task != yaml.safe_load(DEFAULT_CONFIG.read_text())["task_prompt"]:
+        sys.exit("[stage] 로컬 설정의 task_prompt를 configs/robot.yaml의 최종 지시문으로 갱신하세요(ADR-035)")
     if not mock and not StdinKeyListener.available():
         sys.exit("[stage] 실장비 녹화에는 보조자 키를 입력할 터미널(TTY)이 필요하다")
 

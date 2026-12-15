@@ -69,6 +69,15 @@ class StartupTests(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(SystemExit):
                 stages.main(self.valid[:i] + [override] + self.valid[i + 1 :])
 
+    def test_stale_local_prompt_is_refused(self):
+        with TemporaryDirectory() as tmp:
+            old = dict(self.cfg, task_prompt="pick up the connector, hand it over to the other hand, and insert it into the port")
+            path = Path(tmp) / "robot.local.yaml"
+            path.write_text(yaml.safe_dump(old))
+            argv = ["--stage.config=" + str(path)] + self.valid[:-1] + ["--dataset.single_task=" + old["task_prompt"]]
+            with self.assertRaisesRegex(SystemExit, "ADR-035"):
+                stages.main(argv)
+
     def test_yaml_serial_and_explicit_live_opt_in(self):
         stage, args = stages.split_args(self.valid)
         self.assertTrue(stages.validate_options(stage, args, self.cfg))
