@@ -165,3 +165,22 @@
 - [ ] PR(승인 후)
 - [ ] 파일럿 녹화 → `pilot_report --port`로 safety.yaml 값 계산 → 승인 → dry
 - [ ] K24(`cancel_control` 이중 호출) 확인, H-02·H-03·H-04 결정
+
+## 2026-12-15 (화) — 녹화 세션 이름, 최종 verify, review-fixes 이동
+
+### 한 일
+- 같은 `--dataset.repo_id`/`--dataset.root`로 다시 녹화하면 래퍼가 "이미 있다"로 멈추던 문제를 mock 두 번 실행으로 재현했다. LeRobot `DatasetRecordConfig.stamp_repo_id`(`third_party/lerobot/src/lerobot/configs/dataset.py:78-89`, 호출 `lerobot_record.py:462`)를 그대로 불러 새 세션마다 `_%Y%m%d_%H%M%S`를 root에 붙이게 했다. rby1-lerobot에는 자체 태그 코드가 없다. 별도 기록(`_resfit_meta`의 JSON·NPZ)도 태그가 붙은 폴더를 따른다. 이어 녹화(`--resume=true`)는 태그가 붙은 root를 그대로 쓴다(`55344af`).
+- 세션 병합 도구 `rby1_resfit.data.merge_sessions`: LeRobot 공식 `merge_datasets`로 합치고 별도 기록의 에피소드 번호와 torque 파일 이름을 새 번호로 바꾼다. 절차는 `docs/05` §6. 회귀 테스트 `test_same_arguments_twice_record_into_new_stamped_folders`(수정 전 래퍼에서 실패 확인), e2e 1번을 녹화 2회→병합으로 바꿨다.
+- `docs/05` §7-1 빈 그리퍼 확인 명령이 옛 지시문과 `--stage.config` 누락으로 래퍼에 거부되던 문서 오류를 고쳤다.
+- 문서의 통합 브랜치 이름을 review-fixes로 고쳤다(Gemini 원문 기록과 사용자 파일 `GEMINI_CROSSVAL.md`는 그대로).
+- 깨끗한 HEAD `55344af`에서 `./verify.sh` 전체 통과: 단위 198 OK, smoke OK, e2e 10/10.
+- H-02·H-03·H-04를 조사했다(H-02 mock에서 키프레임이 원본 간격 그대로임 확인, H-04는 LeRobot 0.6.2에서 `finalize()`가 `finally`에 있어 해당 없음 확인).
+
+### 결정
+- ADR-049.
+
+### 다음 할 일
+- [ ] integration/final을 review-fixes 위 병합 커밋으로 옮겨 push하고 integration/final 삭제(사용자 지시, 이 기록 직후)
+- [ ] H-02·H-03·H-04 결정(12/16 π0.5 변환·학습 전, 사용자)
+- [ ] UPC 설치본 lerobot_record.py에서 `stamp_repo_id`와 `finally`의 `finalize()` 확인(파일럿 P0)
+- [ ] 파일럿 녹화 → `merge_sessions` → `pilot_report --port`로 safety.yaml 값 계산 → 승인 → dry
