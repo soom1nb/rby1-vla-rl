@@ -119,6 +119,21 @@ def _load_v3(root: Path) -> tuple[dict, list[dict]]:
     return info, records
 
 
+def _task_index(root: Path, tasks: list) -> int:
+    """The episode's own task index: with more than one prompt in a dataset it is not 0 (D-05)."""
+    import pandas as pd
+
+    path = root / "meta/tasks.parquet"
+    if not path.is_file():
+        return 0
+    table = pd.read_parquet(path)
+    names = table["task"] if "task" in table.columns else table.index
+    found = [int(i) for name, i in zip(names, table["task_index"], strict=True) if [name] == list(tasks)]
+    if len(found) != 1:
+        raise ValueError("episode task missing from meta/tasks.parquet")
+    return found[0]
+
+
 def read_frames(root: Path, rec: dict):
     """Read by original ID. An approved episode may start midway through a shard."""
     import pyarrow.parquet as pq
@@ -132,7 +147,7 @@ def read_frames(root: Path, rec: dict):
         or not np.array_equal(frames["frame_index"], np.arange(n))
         or not np.array_equal(frames["index"], np.arange(n) + rec["dataset_from_index"])
         or not np.allclose(frames["timestamp"], np.arange(n) / 30, atol=1e-5, rtol=0)
-        or not np.all(np.asarray(frames["task_index"]) == 0)
+        or not np.all(np.asarray(frames["task_index"]) == _task_index(root, rec["tasks"]))
     ):
         raise ValueError("inconsistent parquet indices or timestamps")
     for key in ("observation.state", "action"):
