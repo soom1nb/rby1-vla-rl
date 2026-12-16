@@ -9,10 +9,12 @@
 --stage.mode=full (default) or align_only. --stage.config=FILE overrides the YAML path.
 Explicit LeRobot options override defaults, e.g. --dataset.fps=15 --dataset.single_task="test".
 New sessions append _YYYYMMDD_HHMMSS to the folder unless --dataset.no_stamp=true.
---dataset.push_to_hub=true uploads the LeRobot dataset to the supplied ID, excluding _resfit_meta.
-Use --dataset.private=true for a new private Hub dataset. No upload unless requested.
+One session folder contains data/, meta/, videos/ and resfit_meta/ (stage JSON and robot NPZ).
+--dataset.push_to_hub=true uploads the complete session under sessions/<folder>/ on the given ID.
+Includes resfit_meta/ with local paths and free-form notes removed. Private by default.
+--dataset.private=false explicitly allows public upload. No upload unless requested.
 Defaults include --dataset.num_episodes=50 --dataset.fps=30 --dataset.push_to_hub=false
---dataset.episode_time_s=60 --dataset.reset_time_s=60 --display_data=false --play_sounds=false.
+--dataset.episode_time_s=60 --dataset.reset_time_s=60 --display_data=false --play_sounds=true.
 See docs/recording_options.md for available options, resume and Hub behavior.
 """
 
@@ -22,6 +24,7 @@ import importlib.metadata
 import json
 import math
 import re
+import shlex
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -32,6 +35,7 @@ from unittest.mock import patch
 
 import yaml
 
+from rby1_resfit.data.session_paths import RESFIT_META, session_meta_dir
 from rby1_resfit.data.stage_recorder import HELP, StageRecorder
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "robot.yaml"
@@ -193,7 +197,8 @@ def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
     default("dataset.single_task", cfg["task_prompt"])
     default("dataset.fps", cfg["dataset"].get("fps", 30))
     default("dataset.push_to_hub", "false")
-    default("play_sounds", "false")
+    default("dataset.private", "true")
+    default("play_sounds", "true")
 
     for key in (
         "resume", "play_sounds", "display_data", "dataset.streaming_encoding",
@@ -246,8 +251,12 @@ def session_suffix(dataset: Any) -> str:
 def validate_destination(
     root: Path, meta_dir: Path, resume: bool, expected: dict, *, robot_type: str = "rby1"
 ) -> None:
-    if root in meta_dir.parents or meta_dir in root.parents or root == meta_dir:
-        sys.exit("[stage] 데이터셋과 메타데이터는 별도 폴더에 저장해야 한다")
+    if meta_dir == root or meta_dir in root.parents or (
+        root in meta_dir.parents and meta_dir != root / RESFIT_META
+    ):
+        sys.exit("[stage] 데이터셋 내부의 기록 경로는 resfit_meta/만 사용할 수 있다")
+    if meta_dir.is_symlink():
+        sys.exit("[stage] 메타데이터 경로가 심볼릭 링크다. 실제 폴더를 지정한다")
     if not resume:
         if root.exists() or (
             meta_dir.exists()
@@ -469,11 +478,10 @@ def main(argv: list[str] | None = None) -> None:
     except ImportError:
         if not mock:
             raise
-    import lerobot.scripts.lerobot_record as lr
-    from lerobot.utils.constants import HF_LEROBOT_HOME
-
     import draccus
+    import lerobot.scripts.lerobot_record as lr
     from draccus.utils import DecodingError
+    from lerobot.utils.constants import HF_LEROBOT_HOME
 
     # Use the same typed parser and plugin registration as lerobot-record.
     # Parse once so the writer, metadata and resume checks all see the same values.
@@ -496,14 +504,21 @@ def main(argv: list[str] | None = None) -> None:
     root = Path(dataset.root or HF_LEROBOT_HOME / repo_id).expanduser().resolve()
     if mock and STAMP.sub("", root.name) in {cfg["dataset"][k].split("/")[-1] for k in ("repo_id", "pilot_repo_id")}:
         sys.exit("[stage] 모의 녹화는 별도 경로를 사용해야 한다")
-    root = root.with_name(root.name + stamp)
+    prefix = root
+    root = prefix.with_name(prefix.name + stamp)
     # Consume the stamp once, on the local session folders. The Hub target
     # and every episode retain the user's exact repo_id.
     dataset.root = root
     dataset.no_stamp = True
-    meta_dir = Path(stage.get("meta_dir") or f"{root}_resfit_meta").expanduser().resolve()
+    meta_dir = session_meta_dir(root) if resume else root / RESFIT_META
     if stage.get("meta_dir"):
-        meta_dir = meta_dir.with_name(meta_dir.name + stamp)
+        custom = Path(stage["meta_dir"]).expanduser().resolve()
+        if custom == prefix / RESFIT_META:
+            meta_dir = root / RESFIT_META
+        elif custom == prefix or prefix in custom.parents:
+            sys.exit("[stage] 데이터셋 내부의 기록 경로는 resfit_meta/만 사용할 수 있다")
+        else:
+            meta_dir = custom.with_name(custom.name + stamp)
     # LeRobot v3 can store different tasks per episode but has one FPS per dataset.
     hand = cfg["insert_hand"] if robot_type == "rby1" else None
     expected = {"repo_id": repo_id, "fps": dataset.fps, "insert_hand": hand, "mock": mock}
@@ -536,8 +551,37 @@ def main(argv: list[str] | None = None) -> None:
         print(f"[stage] mode={mode} mock={mock} lerobot={importlib.metadata.version('lerobot')}")
         print(f"[stage] dataset={root}  meta={meta_dir}")
         print(f"[stage] fps={dataset.fps} task={dataset.single_task}")
+        if record.play_sounds:
+            # A failed blocking spd-say during shutdown must not interrupt finalize/disconnect.
+            original_log_say = lr.log_say
+
+            def log_say(*args: Any, **kwargs: Any) -> None:
+                try:
+                    original_log_say(*args, **kwargs)
+                except (subprocess.SubprocessError, OSError) as exc:
+                    print(f"[stage] 음성 안내 실패, 녹화 처리는 계속한다 ({exc})", file=sys.stderr)
+
+            stack.enter_context(patch.object(lr, "log_say", log_say))
         if dataset.push_to_hub:
-            print(f"[stage] Hugging Face 업로드 켜짐: {repo_id} (별도 JSON·NPZ 제외)")
+            from rby1_resfit.data.hub_sessions import upload_session
+
+            # Keep LeRobot's shutdown order: finalize, disconnect, then upload if non-empty.
+            def push_session(self: Any, *, tags: list[str] | None, private: bool) -> None:
+                try:
+                    upload_session(root, repo_id, meta_dir=meta_dir, private=private, tags=tags)
+                except Exception:
+                    retry = [
+                        "python", "-m", "rby1_resfit.data.hub_sessions", "upload",
+                        "--repo-id", repo_id, "--source", str(root), "--meta-dir", str(meta_dir),
+                    ]
+                    if not private:
+                        retry.append("--public")
+                    print(f"[hub] 업로드 실패. 로컬 원본 유지. 재시도 명령\n{shlex.join(retry)}", file=sys.stderr)
+                    raise
+
+            stack.enter_context(patch.object(lr.LeRobotDataset, "push_to_hub", push_session))
+            visibility = "비공개" if dataset.private else "공개 허용"
+            print(f"[stage] HF 업로드 예정 {repo_id}/sessions/{root.name}/ (resfit_meta 포함, {visibility})")
         project_task = yaml.safe_load(DEFAULT_CONFIG.read_text())["task_prompt"]
         if robot_type != "rby1" or dataset.fps != 30 or dataset.single_task != project_task:
             print("[stage] 프로젝트 기본 설정과 다르다. 녹화 후 학습용 검수를 별도로 확인한다")

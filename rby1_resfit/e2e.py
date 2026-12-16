@@ -212,7 +212,7 @@ def item1(work: Work, c: Checks) -> None:
         env["PYTHONPATH"] = env.get("PYTHONPATH", "") + os.pathsep + str(shim)
         c.notes.append(f"개발PC는 LeRobot을 PYTHONPATH로 불러 패키지 메타데이터가 없다. 녹화 래퍼가 기록하는 "
                        f"lerobot 버전용으로 임시 dist-info({shim.name}/)를 둔다. UPC 설치본에는 필요 없다")
-    argv = [PY, "-m", "rby1_resfit.data.record_with_stages", "--stage.mode=align_only", "--mock",
+    argv = [PY, "-m", "rby1_resfit.data.record_with_stages", "--stage.mode=align_only", "--mock", "--play_sounds=false",
             "--dataset.repo_id=local/resfit_mock_e2e", f"--dataset.root={raw}",
             "--dataset.num_episodes=1", "--dataset.episode_time_s=8", "--dataset.reset_time_s=1"]
     for session in (1, 2):
@@ -220,7 +220,7 @@ def item1(work: Work, c: Checks) -> None:
         c.need(f"mock 녹화 세션 {session}(record_with_stages, 같은 인자, 키 1로 성공 표시) 종료 코드 0", code == 0,
                tail(out, 600) if code else "")
     sessions = sorted(p for p in raw.parent.iterdir() if re.fullmatch(re.escape(raw.name) + r"_\d{8}_\d{6}", p.name))
-    stamped = [json.loads((s.with_name(s.name + "_resfit_meta") / "episodes/episode_000000.json").read_text())
+    stamped = [json.loads((s / "resfit_meta/episodes/episode_000000.json").read_text())
                for s in sessions]
     c.need("같은 인자 두 번 → 날짜·시간이 붙은 별도 폴더 2개, 별도 기록도 각 폴더를 따름(lerobot stamp_repo_id 형식)",
            len(sessions) == 2 and not raw.exists() and [m["dataset_root"] for m in stamped] == [str(s) for s in sessions],
@@ -228,7 +228,7 @@ def item1(work: Work, c: Checks) -> None:
 
     raw = base / "merged/resfit_mock_e2e"
     run([PY, "-m", "rby1_resfit.data.merge_sessions", "--sources", *sessions, "--output", raw])
-    meta_dir = raw.with_name(raw.name + "_resfit_meta")
+    meta_dir = raw / "resfit_meta"
     metas = [json.loads(p.read_text()) for p in sorted((meta_dir / "episodes").glob("episode_*.json"))]
     c.need("merge_sessions(LeRobot merge_datasets): 세션 순서대로 에피소드 2개, 모두 success·mock=true·align_only",
            len(metas) == 2 and all(m["outcome"] == "success" and m["mock"] is True and m["demo_type"] == "align_only"
@@ -245,8 +245,7 @@ def item1(work: Work, c: Checks) -> None:
     # Pipeline check only: a copy whose provenance fields carry the real-robot values.
     copy = base / "relabeled/rby1_connector_pilot"
     shutil.copytree(raw, copy)
-    copy_meta = copy.with_name(copy.name + "_resfit_meta")
-    shutil.copytree(meta_dir, copy_meta)
+    copy_meta = copy / "resfit_meta"
     for path in sorted((copy_meta / "episodes").glob("episode_*.json")):
         meta = json.loads(path.read_text())
         meta.update(mock=False, robot_model="m", robot_version="1.2", repo_id=PILOT, dataset_root=str(copy),
@@ -264,7 +263,7 @@ def item1(work: Work, c: Checks) -> None:
 
     home = base / "hf_lerobot_home"
     dest = home / (PILOT + "_v21")
-    source_hash = _tree_hash(copy) + _tree_hash(copy_meta)
+    source_hash = _tree_hash(copy)
     run([PY, "-m", "third_party.lerobot_conversion.convert_v3_to_v2", "--source", copy, "--destination", dest],
         env=base_env(HF_LEROBOT_HOME=home))
     selection = json.loads((dest / "meta/resfit_selection.json").read_text())
@@ -273,7 +272,7 @@ def item1(work: Work, c: Checks) -> None:
     c.need("공식 변환기 v3→v2.1: v2.1, 2개 에피소드, 최종 지시문 1개",
            info["codebase_version"] == "v2.1" and info["total_episodes"] == 2 and [t["task"] for t in tasks] == [task],
            f"frames {info['total_frames']}")
-    c.need("변환 입력 v3와 별도 기록은 변경되지 않음(전후 해시)", _tree_hash(copy) + _tree_hash(copy_meta) == source_hash)
+    c.need("변환 입력 v3와 세션 내부 기록은 변경되지 않음(전후 해시)", _tree_hash(copy) == source_hash)
 
     if not OPENPI_PYTHON.is_file():
         c.need("openpi 환경(rby1-openpi/.venv)", False, "uv sync가 필요하다")

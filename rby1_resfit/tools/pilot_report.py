@@ -33,6 +33,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from rby1_resfit.data.qa_episodes import review_episodes, validate_episode
+from rby1_resfit.data.session_paths import session_meta_dir
 from rby1_resfit.data.validate_samples import timing, validate_samples, validate_timing
 
 DEFAULT_URDF = Path(__file__).resolve().parents[2] / "rby1-sdk/models/rby1m/urdf/model_v1.2.urdf"
@@ -424,7 +425,7 @@ def main() -> None:
     )
     ap.add_argument("--base-manifest", type=Path, help="precompute manifest.json with suggested_scale_m")
     args = ap.parse_args()
-    meta_dir = args.meta_dir or Path(f"{args.dataset_root}_resfit_meta")
+    meta_dir = session_meta_dir(args.dataset_root, args.meta_dir)
     review = review_episodes(args.dataset_root, meta_dir=meta_dir)
     indices = list(range(len(review.records))) if args.episodes is None else sorted(set(args.episodes))
     if not indices or indices[0] < 0 or indices[-1] >= len(review.records):

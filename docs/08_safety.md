@@ -113,7 +113,7 @@ position 모드는 접촉해도 순응하지 않는다. 목표 위치가 막힌 
 - SDK 상태의 `torque`, `current`, `gravity`, `position`, `target_position`을 쓴다(`SDK/python/robot_state.cpp:695-699,707`). `gravity`는 중력 항이다(`SDK/include/rby1-sdk/robot_state.h:132-133`).
 - τ_ext는 마찰과 가속 항을 무시한 추정값이다. [추정]
 - URDF 토크 한계는 `get_limit_torque`로 얻는다(`SDK/python/dynamics.cpp:1771`).
-- 녹화 중에는 같은 신호를 녹화 래퍼가 프레임마다 `<root>_resfit_meta/torque/*.npz`로 남긴다(`docs/05` §3-1, §4).
+- 녹화 중에는 같은 신호를 녹화 래퍼가 프레임마다 `<root>/resfit_meta/torque/*.npz`로 남긴다(`docs/05` §3-1, §4).
 
 **파일럿 로그로 시작값 정하기** (12/15 파일럿 5개 → 12/16 시연 100개로 갱신 → 12/18 승인, Q15)
 1. 파일럿 5개를 녹화한다(`docs/05` §7).

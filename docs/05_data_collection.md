@@ -68,14 +68,16 @@
 | `--dataset.num_episodes` | 기본 50개다. 이어 녹화 시 추가할 개수를 뜻한다. |
 | `--dataset.episode_time_s`, `--dataset.reset_time_s` | 녹화와 리셋 각각 60초다. 길게 찍으려면 두 옵션을 늘린다. |
 | `--dataset.fps` | 기본 30 Hz다. 지정한 양의 정수로 녹화하고 JSON과 NPZ에도 같은 시간 기준을 쓴다. |
-| `--dataset.push_to_hub` | 기본 `false`다. `true`면 LeRobot 데이터셋을 Hugging Face Hub에 올린다. 별도 JSON·NPZ는 직접 보관한다. |
+| `--dataset.push_to_hub` | 기본 `false`다. `true`면 HF의 `sessions/<세션명>/`에 LeRobot 데이터와 `resfit_meta/`의 JSON·NPZ를 함께 올린다. |
+| `--dataset.private` | 기본 `true`다. 공개 업로드를 허용하려면 `false`를 지정한다. |
+| `--play_sounds` | 기본 `true`다. 음성 안내를 끄려면 `false`를 지정한다. |
 | `--dataset.no_stamp` | 기본은 새 세션 폴더에 날짜와 시간을 붙인다. `true`면 입력한 경로 그대로 쓴다. |
 
 예전처럼 `$HOME/datasets` 아래에 저장하려면 매번 같은 `--dataset.root="$HOME/datasets/vlarl"`을 붙인다.
 
 - `record_with_stages.py`가 생략한 기본값을 채우고 LeRobot의 `RecordConfig`로 한 번 해석한다. 동일한 설정을 녹화 루프와 별도 기록에 전달한다. `--robot.address`, `--robot.cameras` 등 명령행 설정은 YAML보다 우선한다.
 - 프로젝트 학습용 시연은 30 Hz, 카메라 3개, 두 팔과 그리퍼, 정해진 작업 순서와 지시문을 사용한다. 다른 설정으로 녹화한 데이터의 학습 가능 여부는 §6의 검수 결과로 확인한다.
-- 새 세션은 기본적으로 `--dataset.root`에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 생략하면 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`가 된다. 별도 기록은 `<세션 폴더>_resfit_meta`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 입력한 `repo_id`는 그대로 유지한다.
+- 새 세션은 기본적으로 `--dataset.root`에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 생략하면 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`가 된다. JSON과 NPZ는 `<세션 폴더>/resfit_meta/`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 입력한 `repo_id`는 그대로 유지한다.
 - **이어 녹화**: 특정 세션에 더 녹화하려면 `--resume=true`와 함께 그 세션 폴더(날짜 포함)를 `--dataset.root`로 준다. 이때는 날짜를 붙이지 않는다. 같은 세션에서 작업 문장은 바꿀 수 있다. FPS나 데이터 구조가 달라지면 새 세션을 만든다.
 - 녹화 프로세스 안에서 아래 함수를 감싸고 종료 시 원래 함수를 복구한다. 래퍼는 기존 UPC 플러그인과의 호환을 위해 전송 전에 플러그인과 동일한 관절·그리퍼 제한을 적용한다. LeRobot `action`에는 이 목표 명령을 저장한다. 실제 관절 위치는 `observation.state`와 별도 기록에서 확인한다.
 
@@ -125,10 +127,10 @@
 - 통합 후 LeRobot 0.6.2 모의 재검증에서 10프레임째 `q`는 중단, 30프레임 제한시간 경과는 시간 초과로 저장됐다. 준비 9프레임을 제외한 정렬 전용 시험에서 저장된 11프레임은 0부터 시작했고 Parquet과 NPZ 시간축이 같았다.
 - 실로봇에서는 카메라 3대, 그리퍼 버스, 영상 인코딩 부하로 fps가 달라질 수 있다 → 파일럿 P2에서 확인한다.
 
-## 4. 에피소드 메타데이터 (데이터셋 폴더 **밖**에 둔다)
+## 4. 세션 내부의 에피소드 메타데이터
 
-`<세션 폴더>_resfit_meta/` (예: `$HF_LEROBOT_HOME/local/rby1_connector_pilot_20261215_101500_resfit_meta/`). `merge_sessions`가 합친 데이터셋은 `<출력>_resfit_meta/`에 번호를 다시 매긴 사본을 둔다(§6)
-- 원본 v3와 별도 기록을 함께 보존한다. 변환기는 두 폴더를 읽고 검수 통과분을 새 경로에 쓴다.
+새 시연은 `<세션 폴더>/resfit_meta/`에 저장한다. `merge_sessions`가 합친 데이터셋도 `<출력>/resfit_meta/`에 번호를 다시 매긴 사본을 둔다(§6).
+원본 v3 세션 폴더를 통째로 보존한다. 변환기는 검수 통과분을 새 경로에 쓴다.
 
 | 파일 | 내용 |
 |---|---|
@@ -155,9 +157,9 @@
 
 GPU 서버에서 `~/rb`로 이동한 뒤 실행한다. 이 PC에서 작업할 때는 실제 저장소 경로를 사용한다. 변환 환경은 Python 3.10 이상, NumPy, PyArrow와 libx264를 포함한 PyAV가 필요하다. 녹화 환경에 이미 설치돼 있다면 그대로 쓴다. 독립된 환경에서는 `python -m pip install ./third_party/lerobot_conversion`으로 의존성을 설치한다.
 
-원본 v3 폴더 옆에 `<원본>_resfit_meta`가 있어야 한다. 따로 보관했다면 단일 세션 검수와 변환에 같은 `--meta-dir`를 지정한다. 녹화 ID와 원본 폴더 이름을 바꿀 필요가 없다. 출력 경로의 끝은 파일럿이면 `local/rby1_connector_pilot_v21`, 본 수집이면 `local/rby1_connector_insertion_v21`이다.
+원본 v3의 `resfit_meta/`를 먼저 찾고, 없으면 기존 `<원본>_resfit_meta/`를 자동으로 읽는다. 구형 세션에 이어 녹화할 때도 원래 위치를 유지한다. 따로 보관했다면 단일 세션 검수와 변환에 같은 `--meta-dir`를 지정한다. 녹화 ID와 원본 폴더 이름을 바꿀 필요가 없다. 출력 경로의 끝은 파일럿이면 `local/rby1_connector_pilot_v21`, 본 수집이면 `local/rby1_connector_insertion_v21`이다.
 
-**세션 합치기**: 녹화 세션마다 폴더가 따로 생기므로(§3-1) 먼저 하나로 합친다. 이후 검수, 지시문 통일, 변환, RL 사전 계산(`precompute_base_actions --root`)은 합친 폴더 하나에 한 번씩 실행한다. `merge_sessions`는 v3 데이터를 LeRobot 공식 병합 함수 `merge_datasets`(`third_party/lerobot/src/lerobot/datasets/dataset_tools.py:271`)로 합친다. 이 함수는 `lerobot-edit-dataset --operation.type merge`가 쓰는 것과 같다(`scripts/lerobot_edit_dataset.py:487-529`). 별도 기록(JSON·NPZ)도 같은 순서로 번호를 다시 매겨 `<출력>_resfit_meta`에 복사한다.
+**세션 합치기**: 녹화 세션마다 폴더가 따로 생기므로(§3-1) 먼저 하나로 합친다. 이후 검수, 지시문 통일, 변환, RL 사전 계산(`precompute_base_actions --root`)은 합친 폴더 하나에 한 번씩 실행한다. `merge_sessions`는 v3 데이터를 LeRobot 공식 병합 함수 `merge_datasets`(`third_party/lerobot/src/lerobot/datasets/dataset_tools.py:271`)로 합친다. 이 함수는 `lerobot-edit-dataset --operation.type merge`가 쓰는 것과 같다(`scripts/lerobot_edit_dataset.py:487-529`). 별도 기록(JSON·NPZ)도 같은 순서로 번호를 다시 매겨 `<출력>/resfit_meta`에 복사한다.
 - LeRobot이 필요하다. 저장소 루트에서 `source ./env.sh`를 먼저 실행하면 저장소의 LeRobot 0.6.2(`third_party/lerobot`)를 쓴다.
 - 에피소드 번호는 `--sources`에 적은 순서를 따른다. 아래 glob은 날짜순이다. 날짜 꼬리가 정확히 `_8자리_6자리`인 폴더만 고르므로 `_resfit_meta` 폴더는 섞이지 않는다. 날짜 없는 예전 폴더도 `--sources`에 넣을 수 있다.
 - 병합본의 JSON에는 처음 수집한 `source_repo_id`, `source_dataset_root`, `source_episode_index`를 남긴다. JSON 또는 NPZ가 없는 에피소드는 `missing_sidecars`에 표시되며 검수에서 제외된다. 이미 있는 출력 경로는 덮어쓰지 않는다.
@@ -268,7 +270,7 @@ read -r -p '파일럿 세션 경로 > ' pilot
   --dataset.root="$pilot" --dataset.num_episodes=1 --dataset.episode_time_s=30 \
   2>&1 | tee ~/rb_logs/pilot_empty_$(date +%m%d_%H%M).log
 # 실제로 저장된 에피소드 번호가 5인지 확인한 뒤 실행한다.
-python -m rby1_resfit.data.edit_stage_meta --meta-dir "$pilot"_resfit_meta --episode 5 --note "empty close"
+python -m rby1_resfit.data.edit_stage_meta --source "$pilot" --episode 5 --note "empty close"
 ```
 
 **[UPC]** `cd ~/rby1-vla-rl` — 파일럿 분석(로봇 미접속). `--port`는 포트 보정 파일(`docs/04` §2-2)이고, 빈 그리퍼 에피소드를 녹화하지 않았으면 `--empty-episodes`를 뺀다
@@ -345,11 +347,13 @@ UPC에 설치된 플러그인이 이 저장소 사본과 같은 코드인지 P0�
 
 각 대상에 새 작업 폴더를 마련하고 `rby1-openpi/` 전체를 복사한다. 학습 설정과 검수 로더, 체크포인트 ID를 대조하는 추론 서버가 함께 들어 있다. 데이터 검수와 변환에는 `rby1_resfit/`과 `third_party/lerobot_conversion/`이 필요하다. 포트 보정 및 RL 버퍼를 계산할 PC에는 `rby1-sdk/`와 `third_party/lerobot/`도 복사한다. 기존 대상에 작업한 코드가 있다면 먼저 별도로 보존한다.
 
-**UPC에서 GPU 서버로 녹화가 끝난 파일럿과 별도 기록을 전송한다.** 세션 폴더와 `_resfit_meta`를 한 쌍으로 유지한다. 아래 glob은 날짜가 붙은 세션 폴더와 그 별도 기록을 함께 고른다. 본 데이터셋은 `pilot`을 `insertion`으로 바꿔 전송한다. 이미 보낸 세션은 그대로 두고 새 세션만 추가된다.
+**HF를 사용하면** [세션별 업로드와 GPU 다운로드](recording_options.md#hugging-face-hub-업로드)를 따른다. GPU 서버에서 받은 세션에는 `resfit_meta/`가 포함되어 있어 아래 데이터 복사를 생략한다.
+
+**UPC에서 GPU 서버로 직접 전송할 때** 새 세션은 아래처럼 폴더 전체를 복사한다. 구형 세션에는 옆에 있는 `<세션>_resfit_meta/`도 함께 전송한다. 본 데이터셋은 `pilot`을 `insertion`으로 바꾼다.
 
 ```bash
 set -eu
-rsync -av "$HF_LEROBOT_HOME"/local/rby1_connector_pilot_????????_??????{,_resfit_meta} "$GPU:~/rb_data/"
+rsync -av "$HF_LEROBOT_HOME"/local/rby1_connector_pilot_????????_?????? "$GPU:~/rb_data/"
 ```
 
 **개발 PC에서 파일럿 보고서와 정렬 영상을 확인한다.**
@@ -361,4 +365,4 @@ rsync -av "$UPC:~/rb_logs/" ~/rb_data/upc_logs/
 rsync -av "$UPC:~/.cache/huggingface/lerobot/local/rby1_connector_pilot*" ~/rb_data/
 ```
 
-GPU 서버의 원본과 별도 기록은 `~/rb_data/` 아래에 나란히 둔다. OpenPI 학습용 출력은 §6처럼 별도 경로에 둔다.
+GPU 서버에는 세션 내부의 `resfit_meta/`를 유지한다. 구형 세션을 직접 복사했으면 원본과 별도 기록을 나란히 둔다. OpenPI 학습용 출력은 §6처럼 별도 경로에 둔다.

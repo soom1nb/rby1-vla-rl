@@ -1,6 +1,6 @@
 """Edit one episode's stage JSON after recording (last episode marks, QA fixes).
 
-python -m rby1_resfit.data.edit_stage_meta --meta-dir DIR --episode N
+python -m rby1_resfit.data.edit_stage_meta (--source SESSION | --meta-dir DIR) --episode N
     [--success true|false] [--note TEXT] [--align-start-frame F] [--task-order final|legacy]
 
 --task-order records which hand order an episode recorded with a legacy prompt
@@ -13,12 +13,15 @@ import argparse
 import json
 from pathlib import Path
 
+from rby1_resfit.data.session_paths import session_meta_dir
 from rby1_resfit.data.stage_recorder import _write_json
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--meta-dir", type=Path, required=True)
+    location = ap.add_mutually_exclusive_group(required=True)
+    location.add_argument("--source", type=Path, help="Recording session folder (new or legacy layout)")
+    location.add_argument("--meta-dir", type=Path, help="Explicit directory containing episodes/")
     ap.add_argument("--episode", type=int, required=True)
     result = ap.add_mutually_exclusive_group()
     result.add_argument("--success", choices=["true", "false"])
@@ -27,7 +30,8 @@ def main() -> None:
     ap.add_argument("--align-start-frame", type=int)
     ap.add_argument("--task-order", choices=["final", "legacy"])
     args = ap.parse_args()
-    path = args.meta_dir / "episodes" / f"episode_{args.episode:06d}.json"
+    folder = session_meta_dir(args.source) if args.source is not None else args.meta_dir.expanduser()
+    path = folder / "episodes" / f"episode_{args.episode:06d}.json"
     meta = json.loads(path.read_text())
     if meta["episode_index"] != args.episode:
         raise SystemExit("episode_index mismatch")

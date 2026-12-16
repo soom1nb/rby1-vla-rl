@@ -82,7 +82,7 @@ q_cmd_B = q_base_B + clip_q( J⁺[:, :3] · R_EE←port · Δx_xyz + J⁺[:, 3:]
 
 | 단계 | 내용 |
 |---|---|
-| 구간 | 전체 시연은 `align_start_frame`~마지막 프레임, 정렬 전용 시연은 0~마지막 프레임. 마지막 프레임 = 체결 완료(보조자가 체결 직후 `1`, `docs/05` §2). `success=false` 에피소드는 제외한다. 값은 `<root>_resfit_meta/episodes/*.json`(`docs/05` §4) |
+| 구간 | 전체 시연은 `align_start_frame`~마지막 프레임, 정렬 전용 시연은 0~마지막 프레임. 마지막 프레임 = 체결 완료(보조자가 체결 직후 `1`, `docs/05` §2). `success=false` 에피소드는 제외한다. 값은 `<root>/resfit_meta/episodes/*.json`(`docs/05` §4) |
 | a_base | [옆PC] π0.5 서버에 시연 관측을 재생하며 요청한다. **구간 시작 프레임을 기준으로** k=20마다 chunk를 요청하고, 각 chunk의 0~19번째를 그대로 쓴다. 블렌딩은 하지 않는다. 온라인 동기 실행기와 같은 스케줄이다(ADR-002) |
 | a_exec | 시연 GT 행동(ResFiT와 같음, `RF/config/residual_td3.py:19`) |
 | r, d | 마지막 관측에 도달하는 직전 행동에만 r=1, d=1. 관측 N개에 전이는 N−1개다 |

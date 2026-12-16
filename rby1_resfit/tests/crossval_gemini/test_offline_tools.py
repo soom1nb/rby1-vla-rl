@@ -114,7 +114,9 @@ class UnifyTask(unittest.TestCase):
         self.assertEqual(set(pd.read_parquet(out / "data/chunk-000/file-000.parquet")["task_index"]), {0})
         episodes = pd.read_parquet(out / "meta/episodes/chunk-000/file-000.parquet")
         self.assertTrue(all(list(t) == [FINAL] for t in episodes["tasks"]))
-        side = out.with_name("onetask_resfit_meta")
+        side = out / "resfit_meta"
+        self.assertEqual(report["meta_dir"], str(side))
+        self.assertFalse(out.with_name("onetask_resfit_meta").exists())
         one = json.loads((side / "episodes/episode_000001.json").read_text())
         self.assertEqual((one["task"], one["original_task"]), (FINAL, OLD))
         self.assertEqual(json.loads((side / "episodes/episode_000002.json").read_text())["task"], OLD)  # stays excluded
@@ -122,6 +124,14 @@ class UnifyTask(unittest.TestCase):
         self.assertEqual(len(pd.read_parquet(self.source / "meta/tasks.parquet")), 2)
         self.assertIn(1, set(pd.read_parquet(self.source / "data/chunk-000/file-000.parquet")["task_index"]))
         self.assertEqual(json.loads((self.meta / "episodes/episode_000001.json").read_text())["task"], OLD)
+
+    def test_embedded_records_do_not_share_writable_files_with_the_source(self):
+        self.meta.rename(self.source / "resfit_meta")
+        out = self.base / "copy"
+        unify(self.source, out)
+        record = Path("resfit_meta/episodes/episode_000000.json")
+        self.assertFalse((out / record).samefile(self.source / record))
+        self.assertEqual(json.loads((out / record).read_text())["task"], FINAL)
 
     def test_prompt_mismatch_and_existing_output_are_refused(self):
         (self.meta / "episodes/episode_000000.json").write_text(json.dumps({"episode_index": 0, "task": OLD}))

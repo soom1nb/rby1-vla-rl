@@ -17,6 +17,7 @@ from zipfile import BadZipFile
 import numpy as np
 import yaml
 
+from .session_paths import session_meta_dir
 from .validate_samples import validate_samples, validate_timing
 
 CAMERAS = tuple(f"observation.images.{name}" for name in ("front", "left", "right"))
@@ -176,9 +177,7 @@ def read_frames(root: Path, rec: dict):
 
 def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> Review:
     root = Path(root).expanduser()
-    folder = (
-        Path(meta_dir).expanduser() if meta_dir is not None else root.with_name(root.name + "_resfit_meta")
-    )
+    folder = session_meta_dir(root, meta_dir)
     info, records = _load_v3(root)
     review = Review(info, records, [], {})
     final, legacy = task_prompts()

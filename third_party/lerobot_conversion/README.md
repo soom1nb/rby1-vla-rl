@@ -21,7 +21,7 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
 
 For production replace both instances of `pilot` in paths with `insertion`.
 The source folder can be named freely. Sidecars default to
-`<source>_resfit_meta`. Both commands accept `--meta-dir` for custom locations.
+`<source>/resfit_meta/` and fall back to `<source>_resfit_meta/` for earlier recordings. Both commands accept `--meta-dir` for custom locations.
 The destination selects the OpenPI split and must end in
 `/local/rby1_connector_pilot_v21` or `/local/rby1_connector_insertion_v21`.
 Custom recording IDs are allowed. A canonical pilot or production ID cannot switch splits.

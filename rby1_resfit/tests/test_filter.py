@@ -207,6 +207,21 @@ class TestFilter(unittest.TestCase):
             convert_dataset(self.raw, self.out)
         self.assertFalse(self.out.exists())
 
+    def test_inside_metadata_survives_rename_and_is_used_for_qa_edit_and_conversion(self):
+        self.sidecar.rename(self.raw / "resfit_meta")
+        moved = self.raw.rename(self.home / "renamed")
+        args = ["edit_stage_meta", "--source", str(moved), "--episode", "1", "--note", "reviewed"]
+        with patch("sys.argv", args), patch("builtins.print"):
+            edit_stage_meta.main()
+        self.assertEqual(select_episodes(moved)[0]["note"], "reviewed")
+        self.assertEqual(convert_dataset(moved, self.out)["accepted_ids"], [1, 3])
+
+    def test_never_mix_internal_and_legacy_metadata(self):
+        (self.raw / "resfit_meta").mkdir()
+        self.assertEqual(review_episodes(self.raw).approved, [])
+        explicit = select_episodes(self.raw, meta_dir=self.sidecar)
+        self.assertEqual([m["episode_index"] for m in explicit], [1, 3])
+
     def test_non_destructive_conversion(self):
         for path in (
             self.home / PRODUCTION,

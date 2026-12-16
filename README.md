@@ -6,7 +6,7 @@ LeRobot 환경에서 이 저장소 최상위 폴더로 이동한다. `./rby1-rec
 
 **명령행에 쓴 값이 우선한다.** 생략한 옵션에는 프로젝트와 LeRobot 기본값을 사용한다. 예를 들어 `--dataset.fps=15`로 녹화하면 영상·프레임·별도 기록도 15 Hz 기준이다. 프로젝트 학습용은 기존 기준인 30 Hz와 왼손 삽입 지시문을 유지한다. [녹화 인자와 예시](docs/recording_options.md)를 참고한다.
 
-데이터는 기본적으로 로컬에 저장한다. `--dataset.push_to_hub=true`를 직접 지정하면 종료 시 LeRobot 데이터셋을 해당 Hugging Face ID에 업로드한다. 새 비공개 데이터셋은 `--dataset.private=true`도 지정한다. 별도 `_resfit_meta` 폴더는 로컬에 남는다.
+음성 안내는 기본으로 켜진다. 끄려면 `--play_sounds=false`를 추가한다. 기본 저장 위치는 로컬이다. `--dataset.push_to_hub=true`를 지정하면 녹화 종료 후 같은 HF 데이터셋의 `sessions/<세션명>/`에 LeRobot 데이터와 `resfit_meta/`를 함께 올린다. 새 저장소는 기본 비공개다. [이전 녹화 업로드와 GPU 서버 다운로드](docs/recording_options.md#hugging-face-hub-업로드)를 참고한다.
 
 **장비 없이 확인하기**
 
@@ -23,7 +23,7 @@ LeRobot 환경에서 이 저장소 최상위 폴더로 이동한다. `./rby1-rec
 
 - `Recording episode 0`부터 첫 시연을 시작한다. 왼손으로 집고 오른손으로 헤드를 잡아 왼손에 다시 건넨다. 오른손으로 보드를 지지하고 왼손으로 포트 앞 정밀 정렬을 시작할 때 `a`, 완전 체결 시 `1`, 실패 시 `0`을 누른다.
 - `←`는 저장 전 다시 찍기, `→`는 현재 구간 종료, `q`는 세션 종료다. `→`만으로 성공 처리되지 않는다. 인코딩 중에는 `q`만 받는다.
-- 같은 ID로 반복 실행하면 매번 날짜와 시간이 붙은 **새 폴더**가 생긴다. 시작 로그 `[stage] dataset=… meta=…`의 두 폴더를 함께 보관한다. `--dataset.root="$HOME/datasets/vlarl"`로 저장 위치를 고정해도 새 세션에 시간이 붙는다.
+- 같은 ID로 반복 실행하면 매번 날짜와 시간이 붙은 **새 폴더**가 생긴다. 새 세션은 `data/`, `meta/`, `videos/`, `resfit_meta/`를 담은 `dataset=…` 폴더 하나를 보관한다. 이전 형식은 세션 옆의 `<세션>_resfit_meta/`도 함께 보관한다. `--dataset.root="$HOME/datasets/vlarl"`로 저장 위치를 고정해도 새 세션에 시간이 붙는다.
 - 이미 수집한 데이터는 [수집 안내 §6](docs/05_data_collection.md)에서 단일 세션 검수 또는 여러 ID 병합 방법을 확인한다.
 
 [수집용 키](docs/recording_keys.md) · [파일럿과 검수](docs/05_data_collection.md) · [학습 및 실행기](rby1_resfit/README.md)

@@ -13,6 +13,7 @@ from ..executor.pi05_client import CAMERAS, PREFIX, ChunkPolicy, Pi05, wrist
 from ..executor.stage_detector import Rule, StageDetector
 from ..rl.replay import Episode
 from .qa_episodes import JOINTS, select_episodes, validate_episode
+from .session_paths import session_meta_dir
 
 RL_CONFIG = Path(__file__).resolve().parents[1] / "configs/rl.yaml"
 
@@ -81,7 +82,7 @@ def build(root, output, port, infer, checkpoint_id, *, meta_dir=None, rotation_a
 
     root = Path(root).resolve(strict=True)
     output = Path(output).resolve()
-    sidecars = Path(meta_dir).resolve(strict=True) if meta_dir else root.with_name(root.name + "_resfit_meta")
+    sidecars = session_meta_dir(root, meta_dir).resolve(strict=True)
     selected = select_episodes(root, meta_dir=sidecars)
     if isinstance(infer, Pi05) and infer.checkpoint_id != checkpoint_id:
         raise ValueError("Specify the same frozen checkpoint ID in the client and dataset")

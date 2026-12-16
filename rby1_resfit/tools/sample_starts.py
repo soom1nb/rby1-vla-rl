@@ -10,6 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ..data.qa_episodes import read_frames, review_episodes, task_prompts
+from ..data.session_paths import session_meta_dir
 from ..executor.kinematics import ModelM, Port, finite
 from ..executor.stage_detector import StageDetector
 from ..safety.checks import Rejected
@@ -50,7 +51,7 @@ def build(root, port, rule, split, *, exclude=None, meta_dir=None):
     if exclude and exclude["rule"] != asdict(rule):
         raise ValueError("Training and evaluation alignment rules differ")
     model = ModelM()
-    meta_dir = meta_dir or root.with_name(root.name + "_resfit_meta")
+    meta_dir = session_meta_dir(root, meta_dir)
     review = review_episodes(root, meta_dir=meta_dir)
     excluded = {item["seed"] for item in exclude["starts"]} if exclude else set()
     refs, skipped = [], dict(review.excluded)

@@ -1,4 +1,4 @@
-"""Merge recording sessions into one v3 dataset and one sidecar folder, so QA, unify_task, the converter and
+"""Merge recording sessions into one v3 dataset with resfit_meta/ inside, so QA, unify_task, the converter and
 precompute run once over every session (docs/05 §6).
 
 python -m rby1_resfit.data.merge_sessions --sources DIR [DIR ...] --output NEW [--repo-id local/rby1_connector_pilot]
@@ -6,10 +6,10 @@ python -m rby1_resfit.data.merge_sessions --sources DIR [DIR ...] --output NEW [
 For different recording IDs, explicitly select a single pilot or production split.
 Only combine sessions recorded on the same setup for the same purpose.
 
-record_with_stages writes each session to NAME_YYYYMMDD_HHMMSS with NAME_YYYYMMDD_HHMMSS_resfit_meta beside it.
+Accept both DIR/resfit_meta and older DIR_resfit_meta directories.
 The v3 data goes through LeRobot's own merge (lerobot.datasets.dataset_tools.merge_datasets, the function behind
 `lerobot-edit-dataset --operation.type merge`, lerobot/scripts/lerobot_edit_dataset.py:487-529), which numbers
-episodes in --sources order. NEW_resfit_meta holds copies of the sidecars renumbered the same way: episode_index,
+episodes in --sources order. NEW/resfit_meta holds copies of the sidecars renumbered the same way: episode_index,
 torque_file and dataset_root follow NEW, and source_dataset_root/source_episode_index keep the recording. A missing
 sidecar stays missing, so QA still excludes that episode. Nothing under --sources or their sidecars changes.
 """
@@ -23,6 +23,7 @@ import tempfile
 from pathlib import Path
 
 from .qa_episodes import CONNECTOR_REPOS, _load_v3, recording_repo
+from .session_paths import RESFIT_META, session_meta_dir
 
 
 def merge(sources: list[Path], output: Path, *, repo_id: str | None = None) -> dict:
@@ -34,13 +35,13 @@ def merge(sources: list[Path], output: Path, *, repo_id: str | None = None) -> d
     if output.is_symlink():
         raise FileExistsError(output)
     output = output.resolve()
-    side = output.with_name(output.name + "_resfit_meta")
-    folders = [s.with_name(s.name + "_resfit_meta") for s in sources]
+    side = output / RESFIT_META
+    folders = [session_meta_dir(s) for s in sources]
     if len(set(sources)) != len(sources):
         raise ValueError("a session is listed twice")
-    if output.exists() or side.exists() or side.is_symlink():
-        raise FileExistsError(output if output.exists() else side)
-    if any(p.is_relative_to(q) for p in (output, side) for q in (*sources, *folders)):
+    if output.exists():
+        raise FileExistsError(output)
+    if any(output.is_relative_to(q) for q in (*sources, *folders)):
         raise ValueError("output must be outside the sessions and their metadata")
     sessions, source_ids = [], {}
     for source, folder in zip(sources, folders, strict=True):
@@ -68,7 +69,7 @@ def merge(sources: list[Path], output: Path, *, repo_id: str | None = None) -> d
         _, merged = _load_v3(data)
         if [(rec["length"], rec["tasks"]) for rec in merged] != expected:
             raise ValueError("merged episodes do not follow the session order")
-        meta_copy = Path(tmp) / "meta"
+        meta_copy = data / RESFIT_META
         (meta_copy / "episodes").mkdir(parents=True)
         (meta_copy / "torque").mkdir()
         for source, folder, records, metas in sessions:
@@ -92,7 +93,6 @@ def merge(sources: list[Path], output: Path, *, repo_id: str | None = None) -> d
                 new += 1
             report.append({"source": str(source), "episodes": [first, new - 1], "missing_sidecars": missing})
         data.rename(output)
-        meta_copy.rename(side)
     return {"output": str(output), "meta_dir": str(side), "repo_id": repo_id, "total_episodes": new, "sessions": report}
 
 

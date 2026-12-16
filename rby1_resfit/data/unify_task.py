@@ -4,7 +4,7 @@ python -m rby1_resfit.data.unify_task --source DIR [--meta-dir DIR] --output NEW
 
 The current v2.1 converter directly accepts QA-approved mixed-prompt recordings.
 Nothing under --source or --meta-dir changes. NEW holds hard links (copies across file systems)
-and NEW_resfit_meta holds copies, except for the prompt fields: meta/tasks.parquet, info.json total_tasks, the
+and NEW/resfit_meta holds copies, except for the prompt fields: meta/tasks.parquet, info.json total_tasks, the
 episodes' tasks, every frame's task_index, and the sidecar task of each episode recorded with a
 legacy prompt and task_order final. Other sidecars keep their prompt, so QA still excludes them.
 Then run QA and the converter on NEW as usual.
@@ -23,6 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from .qa_episodes import _load_v3, task_prompts
+from .session_paths import RESFIT_META, session_meta_dir
 
 
 def _link(src, dst):
@@ -52,13 +53,12 @@ def unify(source: Path, output: Path, meta_dir: Path | None = None) -> dict:
     import pandas as pd
 
     source = Path(source).expanduser().resolve(strict=True)
-    folder = Path(meta_dir).expanduser() if meta_dir else source.with_name(source.name + "_resfit_meta")
-    folder = folder.resolve(strict=True)
+    folder = session_meta_dir(source, meta_dir).resolve(strict=True)
     output = Path(output).expanduser().resolve()
-    side = output.with_name(output.name + "_resfit_meta")
-    if output.exists() or side.exists():
-        raise FileExistsError(output if output.exists() else side)
-    if any(p.is_relative_to(q) for p in (output, side) for q in (source, folder)):
+    side = output / RESFIT_META
+    if output.exists():
+        raise FileExistsError(output)
+    if any(output.is_relative_to(q) for q in (source, folder)):
         raise ValueError("output must be outside the source and its metadata")
     final, legacy = task_prompts()
     info, records = _load_v3(source)
@@ -76,8 +76,9 @@ def unify(source: Path, output: Path, meta_dir: Path | None = None) -> dict:
             unified[name] = dict(meta, task=final, original_task=task)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".unifying-") as tmp:
-        root, meta_copy = Path(tmp) / "root", Path(tmp) / "meta"
-        shutil.copytree(source, root, copy_function=_link)
+        root = Path(tmp) / "root"
+        meta_copy = root / RESFIT_META
+        shutil.copytree(source, root, copy_function=_link, ignore=shutil.ignore_patterns(RESFIT_META))
         shutil.copytree(folder, meta_copy)  # real copies: later sidecar edits never reach the source
         (root / "meta/tasks.parquet").unlink(missing_ok=True)
         pd.DataFrame({"task_index": [0]}, index=pd.Index([final], name="task")).to_parquet(root / "meta/tasks.parquet")
@@ -89,7 +90,6 @@ def unify(source: Path, output: Path, meta_dir: Path | None = None) -> dict:
         for name, meta in unified.items():
             _write(meta_copy / name, json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
         root.rename(output)
-        meta_copy.rename(side)
     tasks = sorted({rec["tasks"][0] for rec in records if rec["tasks"]})
     return {"output": str(output), "meta_dir": str(side), "source_tasks": tasks, "unified_sidecars": sorted(unified)}
 

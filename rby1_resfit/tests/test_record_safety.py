@@ -104,7 +104,8 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(defaults.dataset.fps, 30)
             self.assertFalse(defaults.dataset.push_to_hub)
             self.assertEqual(defaults.dataset.single_task, self.cfg["task_prompt"])
-            self.assertFalse(defaults.play_sounds)
+            self.assertTrue(defaults.play_sounds)
+            self.assertTrue(defaults.dataset.private)
             self.assertEqual((defaults.dataset.num_episodes, defaults.dataset.episode_time_s), (50, 60))
             stages.main(base + [
                 "--stage.mode=align_only", "--stage.cameras=cli", "--robot.cameras=" + json.dumps(cameras),
@@ -112,7 +113,7 @@ class StartupTests(unittest.TestCase):
                 "--robot.use_left_arm=false", "--dataset.fps", "15", "--dataset.single_task=한글: left #1",
                 "--dataset.no_stamp=true", "--dataset.num_episodes=7", "--dataset.episode_time_s=42",
                 "--dataset.reset_time_s=0", "--dataset.push_to_hub=true", "--dataset.private=true",
-                "--dataset.tags=[trial]", "--dataset.vcodec=h264", "--play_sounds=true",
+                "--dataset.tags=[trial]", "--dataset.vcodec=h264", "--play_sounds=false",
                 "--display_data=true", "--display_mode=foxglove", "--dataset.streaming_encoding=true",
             ])
             c = record.call_args.args[0]
@@ -126,7 +127,8 @@ class StartupTests(unittest.TestCase):
             self.assertEqual((c.dataset.num_episodes, c.dataset.episode_time_s, c.dataset.reset_time_s), (7, 42, 0))
             self.assertTrue(c.dataset.push_to_hub and c.dataset.private and c.dataset.streaming_encoding)
             self.assertEqual((c.dataset.tags, c.dataset.rgb_encoder.vcodec), (["trial"], "h264"))
-            self.assertTrue(c.play_sounds and c.display_data)
+            self.assertFalse(c.play_sounds)
+            self.assertTrue(c.display_data)
             self.assertEqual(c.display_mode, "foxglove")
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 stages.main(base + ["--dataset.push_to_hu=true"])
@@ -157,7 +159,9 @@ class StartupTests(unittest.TestCase):
                           "height": 60, "width": 80, "fps": 30}}
         with (
             TemporaryDirectory() as tmp,
-            patch.object(lr.LeRobotDataset, "push_to_hub", autospec=True) as upload,
+            patch("rby1_resfit.data.hub_sessions.upload_session", autospec=True) as upload,
+            patch.object(lr.LeRobotDataset, "push_to_hub", side_effect=AssertionError("flat upload")),
+            patch.object(lr, "log_say", side_effect=OSError("speech unavailable")), redirect_stderr(io.StringIO()),
             patch("sys.stdin", io.StringIO()),
             redirect_stdout(io.StringIO()),
         ):
@@ -170,13 +174,14 @@ class StartupTests(unittest.TestCase):
             upload.assert_not_called()
             stages.main(base + ["--dataset.single_task=second", "--resume=true",
                                 "--dataset.push_to_hub=true", "--dataset.private=true", "--dataset.tags=[test]"])
-            upload.assert_called_once()
-            self.assertEqual(upload.call_args.kwargs, {"private": True, "tags": ["test"]})
-            self.assertEqual(upload.call_args.args[0].repo_id, "team/capture")
-            self.assertEqual(upload.call_args.args[0].root, root)
+            upload.assert_called_once_with(
+                root, "team/capture", meta_dir=root / "resfit_meta", private=True, tags=["test"]
+            )
+            self.assertTrue(any((root / "videos").rglob("*.mp4")))
             info = json.loads((root / "meta/info.json").read_text())
             self.assertEqual((info["fps"], info["total_episodes"], info["total_tasks"]), (15, 2, 2))
-            meta = root.with_name(root.name + "_resfit_meta")
+            meta = root / "resfit_meta"
+            self.assertFalse(root.with_name(root.name + "_resfit_meta").exists())
             for i, prompt in enumerate(("pick: left #1", "second")):
                 ep = json.loads((meta / f"episodes/episode_{i:06d}.json").read_text())
                 self.assertEqual((ep["fps"], ep["task"]), (15, prompt))
@@ -186,6 +191,30 @@ class StartupTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "15 Hz"):
                 stages.main(wrong_fps + ["--resume=true"])
             upload.assert_called_once()
+
+    def test_record_resume_and_merge_across_layouts(self):
+        from rby1_resfit.data.merge_sessions import merge
+
+        with TemporaryDirectory() as tmp, patch("sys.stdin", io.StringIO()), redirect_stdout(io.StringIO()):
+            base = Path(tmp)
+            opts = ["--mock", "--play_sounds=false", "--dataset.repo_id=team/trial", "--dataset.no_stamp=true",
+                    "--dataset.num_episodes=1", "--dataset.episode_time_s=0.5",
+                    "--dataset.rgb_encoder.vcodec=h264"]
+            old, new, merged = base / "old", base / "new", base / "merged"
+            stages.main(opts + [f"--dataset.root={old}"])
+            (old / "resfit_meta").rename(base / "old_resfit_meta")
+            stages.main(opts + [f"--dataset.root={old}", "--resume=true"])
+            self.assertFalse((old / "resfit_meta").exists())
+            self.assertTrue((base / "old_resfit_meta/episodes/episode_000001.json").is_file())
+            stages.main(opts + [f"--dataset.root={new}"])
+            result = merge([old, new], merged)
+            self.assertEqual(result["total_episodes"], 3)
+            self.assertEqual(result["meta_dir"], str(merged / "resfit_meta"))
+            self.assertFalse((base / "merged_resfit_meta").exists())
+            for i, source in enumerate((old, old, new)):
+                meta = json.loads((merged / f"resfit_meta/episodes/episode_{i:06d}.json").read_text())
+                self.assertEqual((meta["episode_index"], meta["source_dataset_root"]), (i, str(source)))
+                self.assertTrue((merged / "resfit_meta" / meta["torque_file"]).is_file())
 
     def test_other_registered_robot_and_teleop_keep_their_own_config(self):
         # Only parse arguments. Never construct or connect a physical device.
@@ -307,11 +336,12 @@ class StartupTests(unittest.TestCase):
 
         def lerobot_record(config):
             roots.append(config.dataset.root)
-            roots[-1].mkdir(parents=True, exist_ok=True)  # LeRobotDataset.create or resume
+            roots[-1].mkdir(parents=True, exist_ok=config.resume)
+            hooks.call_args.args[1].start_loop(recording=True, duration=1)
 
         with (
             TemporaryDirectory() as tmp,
-            patch.object(stages, "install_hooks"),
+            patch.object(stages, "install_hooks") as hooks,
             patch.object(lr, "record", lerobot_record),
             patch.object(stages.importlib.metadata, "version", return_value="test"),
             patch("sys.stdin", io.StringIO()),
@@ -325,12 +355,20 @@ class StartupTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "resfit_mock").exists())
             for root in roots:
                 self.assertRegex(root.name, r"^resfit_mock_\d{8}_\d{6}$")
-                self.assertTrue((root.parent / (root.name + "_resfit_meta/episodes")).is_dir())
+                self.assertTrue((root / "resfit_meta/episodes").is_dir())
+                self.assertTrue((root / "resfit_meta/torque").is_dir())
+                self.assertFalse(root.with_name(root.name + "_resfit_meta").exists())
             with patch.object(stages, "validate_destination") as check:
                 stages.main(self.valid + [f"--dataset.root={roots[0]}", "--resume=true"])
-            meta = roots[0].with_name(roots[0].name + "_resfit_meta")
+            meta = roots[0] / "resfit_meta"
             self.assertEqual(check.call_args.args[:3], (roots[0], meta, True))
             self.assertEqual(roots[-1], roots[0])
+            stages.main(argv[:-1] + [f"--dataset.root={tmp}/other", f"--stage.meta_dir={tmp}/custom"])
+            suffix = roots[-1].name.removeprefix("other")
+            self.assertTrue((Path(tmp) / ("custom" + suffix) / "episodes").is_dir())
+            self.assertFalse((roots[-1] / "resfit_meta").exists())
+            with self.assertRaisesRegex(SystemExit, "resfit_meta"):
+                stages.main(argv + [f"--stage.meta_dir={tmp}/resfit_mock/meta"])
             with self.assertRaisesRegex(SystemExit, "별도 경로"):
                 stages.main(self.valid + [f"--dataset.root={tmp}/rby1_connector_pilot_20261216_101500", "--resume=true"])
 

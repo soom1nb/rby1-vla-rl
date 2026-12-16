@@ -71,10 +71,7 @@ class StageRecorder:
         if mode not in ("full", "align_only"):
             raise ValueError(f"mode must be full or align_only, got {mode}")
         self.meta_dir = Path(meta_dir)
-        (self.meta_dir / "episodes").mkdir(parents=True, exist_ok=True)
         self.has_telemetry = (extra_meta or {}).get("robot_type", "rby1") == "rby1"
-        if self.has_telemetry:
-            (self.meta_dir / "torque").mkdir(parents=True, exist_ok=True)
         self.mode = mode
         self.fps = fps
         self.task = task
@@ -118,6 +115,12 @@ class StageRecorder:
             ep.last_frame_time = now
 
     def start_loop(self, *, recording: bool, duration: float) -> None:
+        # LeRobotDataset.create must create the session root itself (exist_ok=False).
+        # The first recording loop runs after create/resume, before the first frame.
+        if recording:
+            (self.meta_dir / "episodes").mkdir(parents=True, exist_ok=True)
+            if self.has_telemetry:
+                (self.meta_dir / "torque").mkdir(parents=True, exist_ok=True)
         with self._lock:
             self._in_loop = True
             self._resetting = not recording
