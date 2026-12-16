@@ -133,6 +133,27 @@ class UnifyTask(unittest.TestCase):
         self.assertFalse((out / record).samefile(self.source / record))
         self.assertEqual(json.loads((out / record).read_text())["task"], FINAL)
 
+    def test_confirmed_task_copy_records_provenance_and_drops_stale_hashes(self):
+        (self.source / "session.json").write_text("archive")
+        (self.meta / "session.json").write_text("root")
+        out = self.base / "reviewed"
+        result = unify(self.source, out, confirm_current_task=True)
+        self.assertEqual(len(result["unified_sidecars"]), 2)
+        self.assertFalse((out / "session.json").exists())
+        self.assertFalse((out / "resfit_meta/session.json").exists())
+        self.assertEqual((self.source / "session.json").read_text(), "archive")
+        self.assertEqual((self.meta / "session.json").read_text(), "root")
+        name = "episodes/episode_000002.json"
+        copy = json.loads((out / "resfit_meta" / name).read_text())
+        self.assertEqual((copy["task"], copy["original_task"], copy["task_order"]), (FINAL, OLD, "final"))
+        self.assertNotIn("task_order", json.loads((self.meta / name).read_text()))
+
+    def test_bulk_confirmation_cannot_override_an_explicit_legacy_order(self):
+        path = self.meta / "episodes/episode_000002.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), task_order="legacy")))
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            unify(self.source, self.base / "rejected", confirm_current_task=True)
+
     def test_prompt_mismatch_and_existing_output_are_refused(self):
         (self.meta / "episodes/episode_000000.json").write_text(json.dumps({"episode_index": 0, "task": OLD}))
         with self.assertRaisesRegex(ValueError, "prompts differ"):

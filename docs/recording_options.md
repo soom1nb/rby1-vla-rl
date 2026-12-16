@@ -31,7 +31,7 @@ conda activate lerobot
   --dataset.reset_time_s=10000
 ```
 
-`[stage] dataset=… meta=…`는 경로 안내다. `Recording episode 0`이 나오면 첫 시연을 시작한다. 왼손 최초 파지 → 오른손 헤드 파지 → 왼손 재파지 → 오른손 보드 지지 순으로 진행하고 왼손으로 포트 앞 미세 정렬을 시작할 때 `a`를 누른다. 완전 체결은 `1`, 실패는 `0`으로 끝낸다. `←`로 저장 전 다시 찍을 수 있다. `→`는 현재 구간 종료이며 성공으로 판정되지 않는다. `Reset the environment` 중 `→`로 리셋을 단축할 수 있다. 저장 중에는 `q`만 받는다. `q`는 세션 종료다.
+`[stage] dataset=… meta=…`는 경로 안내다. `Recording episode 0`이 나오면 첫 시연을 시작한다. 왼손 최초 파지 → 오른손 헤드 파지 → 왼손 재파지 → 오른쪽 손목 카메라 시야 확보 순으로 진행하고 왼손으로 포트 앞 미세 정렬을 시작할 때 `a`를 누른다. 완전 체결은 `1`, 실패는 `0`으로 끝낸다. `←`로 저장 전 다시 찍을 수 있다. `→`는 현재 구간 종료이며 성공으로 판정되지 않는다. `Reset the environment` 중 `→`로 리셋을 단축할 수 있다. 저장 중에는 `q`만 받는다. `q`는 세션 종료다.
 
 ### 같은 ID로 다시 실행하거나 이어서 녹화하기
 
@@ -68,36 +68,55 @@ read -r -p '기존 데이터 폴더 절대경로 > ' session
 
 `[stage] HF 업로드 예정`은 설정 안내다. `[hub] 업로드 완료`와 세션 경로, 커밋 번호가 보여야 전송이 끝난 것이다. 업로드가 실패해도 로컬 데이터는 그대로 남고 재시도 명령이 표시된다.
 
+기본값인 `--stage.hub_layout=root`에서는 한 번 녹화할 때마다 HF 데이터셋을 하나 만든다. 예를 들어 `--dataset.repo_id=rainbowrobotics/vlarl`로 새 녹화를 하면 아래처럼 저장된다.
+
 ```text
-rainbowrobotics/vlarl
-└── sessions/
-    └── vlarl_20261216_095800/
-        ├── data/
-        ├── meta/
-        ├── videos/
-        ├── resfit_meta/
-        │   ├── episodes/
-        │   └── torque/
-        └── session.json
+rainbowrobotics/vlarl_20261216_095800
+├── README.md
+├── data/
+├── meta/
+├── videos/
+└── resfit_meta/
+    ├── episodes/
+    ├── torque/
+    └── session.json
 ```
 
-- 같은 `repo_id`를 계속 쓸 수 있다. HF에는 `sessions/<로컬 세션 폴더명>/` 아래에 한 번의 커밋으로 올린다. 이전에 저장소 최상위에 올린 파일은 그대로 둔다. `session.json`은 에피소드 수, 태그, 각 파일의 SHA-256을 담는다.
+- 저장소 이름에는 로컬 세션과 같은 시각을 붙인다. 녹화 ID와 JSON의 `repo_id`는 유지하므로 여러 세션을 병합할 수 있다. `--dataset.no_stamp=true`는 로컬과 HF 모두 지정한 이름을 그대로 쓴다. 이어 녹화는 원래 `repo_id`, 실제 로컬 폴더와 같은 이름 옵션을 사용한다.
+- 데이터셋 카드가 `data/*/*.parquet`을 학습 파일로 지정한다. LeRobot에서 사용하는 `v3.0` 버전 태그를 붙인다. `resfit_meta/session.json`에는 세션명, 에피소드 수, 태그와 각 데이터 파일의 SHA-256을 기록한다.
+- 전송한 버전의 파일 목록과 대용량 파일 해시를 확인하면 저장소 주소와 **Visualize Dataset** 링크가 출력된다. 카드의 같은 버튼을 누르면 0번 시연이 열린다. 기본 세 카메라의 영상과 상태·행동 그래프가 표시된다. 토크 NPZ와 단계 JSON은 별도 분석에 사용한다.
+- 기존 HF 저장소의 `sessions/<세션명>/`에 계속 보관하려면 녹화 시 `--stage.hub_layout=sessions`, 수동 업로드 시 `--layout sessions`를 지정한다. 두 구조를 섞거나 관련 없는 데이터를 덮어쓰지 않는다.
 - 저장된 실패·시간 초과도 포함한다. 학습 후보는 다운로드 후 검수에서 정한다. HF 사본은 `dataset_root`와 `source_dataset_root`에 폴더명만 남기고 자유 메모 `note`를 비운다. 원본은 유지한다. 검수 메모가 필요한 정렬 시점 차이는 내려받은 작업용 사본에서 다시 검토한다.
 - 기본 `--dataset.private=true`는 새 저장소를 비공개로 만든다. 기존 공개 저장소에는 기본 설정으로 전송하지 않는다. `--dataset.private=false`는 영상과 로봇 상태의 공개 업로드를 허용한다. 기존 저장소의 공개 범위는 바꾸지 않는다.
-- 같은 세션을 재시도할 때 동일한 파일이면 건너뛴다. 이어 녹화는 이전 JSON·NPZ의 해시가 일치하고 에피소드가 늘었을 때 허용한다. 같은 이름에 서로 다른 기록이 있으면 중단한다. 별도 세션으로 보관하려면 업로드 명령에 `--session 새이름`을 붙인다.
+- 같은 세션을 재시도할 때 동일한 파일이면 건너뛴다. 이어 녹화는 이전 JSON·NPZ의 해시가 일치하고 에피소드가 늘었을 때 허용한다. 같은 이름에 서로 다른 기록이 있으면 중단한다. 새 데이터셋에는 다른 `--repo-id`를 지정한다. 기존 보관 방식에서만 `--session 새이름`을 쓴다.
 
-**이미 녹화한 세션을 올리거나 전송을 재시도할 때**는 아래 예시의 `--source`를 실제 세션 경로로 바꾼다. 기존 `<세션>_resfit_meta/`도 자동으로 찾는다. 그 밖의 경로라면 `--meta-dir`로 지정한다. 이 명령은 녹화나 장비 연결을 시작하지 않는다.
+**이미 녹화한 세션을 올리거나 전송을 재시도할 때**는 아래 예시의 `--source`를 실제 세션 경로로 바꾼다. 기존 `<세션>_resfit_meta/`도 자동으로 찾는다. 그 밖의 경로라면 `--meta-dir`로 지정한다. 이 명령은 녹화나 장비 연결을 시작하지 않는다. 수동 업로드의 `--repo-id`는 시각을 자동으로 붙이지 않는 최종 목적지다. 예시의 `USERNAME`을 로그인한 계정으로 바꾼다. 공개로 새로 만들려면 `--public`을 붙인다.
 
 ```bash
 cd ~/rby1-vla-rl
 conda activate lerobot
 source ./env.sh
 python -m rby1_resfit.data.hub_sessions upload \
-  --repo-id rainbowrobotics/vlarl \
+  --repo-id USERNAME/vlarl_20261216_095800 \
   --source "$HOME/.cache/huggingface/lerobot/rainbowrobotics/vlarl_20261216_095800"
 ```
 
-**GPU 서버에서 다운로드**할 때는 해당 데이터셋 읽기 권한으로 로그인한다. 이 구조는 여러 세션을 보관하는 형식이다. 아래 명령으로 받은 각 세션이 독립적인 LeRobot v3 데이터셋이다.
+**폴더 이름을 그대로 사용해 공개**하려면 `--repo-id` 대신 `--owner`를 쓴다. 예를 들어 아래 명령은 `USERNAME/vlarl_real_20261216_163447`에 올린다. 날짜를 다시 붙이지 않는다.
+
+```bash
+python -m rby1_resfit.data.hub_sessions upload \
+  --owner USERNAME --public --source "$HOME/rb_data/vlarl_real_20261216_163447"
+```
+
+**이전 지시문을 정정해야 하는 경우**에는 모든 시연에서 왼손으로 삽입하고 오른쪽 손목 카메라로 관찰한 것이 확인된 경우에만 아래 명령으로 새 사본을 만든다. 서로 다른 동작이 섞여 있으면 일괄 확인하지 않는다. 원본을 유지하고, 새 사본의 과거 문구는 `original_task`에 둔다. 녹화 주기와 성공 여부 검수는 그대로 적용한다. 새로 녹화한 시연은 이 단계가 필요 없다.
+
+```bash
+python -m rby1_resfit.data.unify_task \
+  --source "$HOME/rb_data/sessions/vlarl_real_20261216_163447" \
+  --output "$HOME/rb_data/vlarl_real_20261216_163447" --confirm-current-task
+```
+
+**GPU 서버에서 다운로드**할 때는 해당 데이터셋 읽기 권한으로 로그인한다. 아래 명령은 이전 보관 방식과 세션별 저장소를 모두 인식한다. 각 세션은 독립적인 LeRobot v3 데이터셋이다.
 
 ```bash
 cd ~/rby1-vla-rl
@@ -107,7 +126,7 @@ python -m rby1_resfit.data.hub_sessions download \
   --repo-id rainbowrobotics/vlarl --output "$HOME/rb_data/sessions"
 ```
 
-모든 세션을 동일한 HF 커밋에서 받는다. 하나만 받으려면 `--session vlarl_20261216_095800`을 붙인다. `session.json`이 있는 새 형식만 대상으로 한다. 체크섬이 맞는 세션만 `$HOME/rb_data/sessions/<세션명>`으로 옮긴다. 이미 받은 세션과 서버 버전이 다르거나 로컬에서 수정했다면 다른 `--output`을 쓴다. 받은 폴더를 [수집 안내 `6](05_data_collection.md)의 검수·병합·변환에 사용한다.
+한 저장소의 세션을 동일한 HF 커밋에서 받는다. 기존 보관 방식에서 하나만 받으려면 `--session vlarl_20261216_095800`을 붙인다. `resfit_meta/session.json` 또는 `sessions/<세션명>/session.json`이 있어야 한다. 체크섬이 맞는 세션만 `$HOME/rb_data/sessions/<세션명>`으로 옮긴다. 이미 받은 세션과 서버 버전이 다르거나 로컬에서 수정했다면 다른 `--output`을 쓴다. 받은 폴더를 [수집 안내 §6](05_data_collection.md)의 검수·병합·변환에 사용한다.
 
 ### 프로젝트 학습 호환성
 
@@ -136,6 +155,7 @@ python -m rby1_resfit.data.hub_sessions download \
 | 인자 | 기본값 또는 선택지 | 의미 |
 |---|---|---|
 | `--stage.config` | 실장비 `robot.local.yaml`, 모의 `robot.yaml` | 기본 위치는 `rby1_resfit/configs/`다. 다른 YAML 파일을 지정할 수 있다. |
+| `--stage.hub_layout` | `root` | 새 녹화별 저장소를 만든다. `sessions`는 기존 저장소의 세션 하위 폴더에 올린다. |
 | `--stage.meta_dir` | `<실제 세션 폴더>/resfit_meta` | 판정·정렬 JSON과 토크·전류 NPZ를 저장한다. 외부 경로를 지정하면 새 세션에는 데이터 폴더와 같은 시각 접미사를 붙인다. |
 | `--stage.cameras` | `config` | `cli`를 쓸 때는 `--robot.cameras`도 지정한다. 일반적으로 `--robot.cameras`만 입력하면 된다. |
 | `--robot.cameras` | YAML 카메라 목록 | 명령행 LeRobot 카메라 설정 객체로 전체 목록을 교체한다. |
@@ -149,7 +169,7 @@ python -m rby1_resfit.data.hub_sessions download \
 | `--dataset.push_to_hub` | `false` | `true`면 녹화 종료 시 Hub 업로드를 요청한다. |
 | `--dataset.private` | `true` | 기본은 비공개 저장소에만 올린다. 공개 업로드 허용은 `false`다. |
 | `--dataset.tags` | 미지정 | Hub 태그 목록이다. 예를 들어 `--dataset.tags='["pilot"]'`로 지정한다. |
-| `--dataset.no_stamp` | `false` | `true`면 새 데이터와 메타데이터 경로에 시간 접미사를 붙이지 않는다. |
+| `--dataset.no_stamp` | `false` | `true`면 새 데이터와 메타데이터 경로, HF 저장소 이름에 시각을 붙이지 않는다. |
 | `--dataset.video` | `true` | 영상 형식 저장 여부다. |
 | `--stage.mock` | 구형 장비 선택 | `true`는 모의, `false`는 실장비다. |
 | `--stage.confirm_real` | 구형 실장비 확인 | `--stage.mock=false`와 함께 `true`를 지정한다. |

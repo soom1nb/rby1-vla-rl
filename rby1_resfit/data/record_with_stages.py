@@ -10,7 +10,8 @@
 Explicit LeRobot options override defaults, e.g. --dataset.fps=15 --dataset.single_task="test".
 New sessions append _YYYYMMDD_HHMMSS to the folder unless --dataset.no_stamp=true.
 One session folder contains data/, meta/, videos/ and resfit_meta/ (stage JSON and robot NPZ).
---dataset.push_to_hub=true uploads the complete session under sessions/<folder>/ on the given ID.
+--dataset.push_to_hub=true publishes one LeRobot dataset per recording at ORG/NAME_YYYYMMDD_HHMMSS.
+--dataset.no_stamp=true uses the exact ID. --stage.hub_layout=sessions selects the older archive layout.
 Includes resfit_meta/ with local paths and free-form notes removed. Private by default.
 --dataset.private=false explicitly allows public upload. No upload unless requested.
 Defaults include --dataset.num_episodes=50 --dataset.fps=30 --dataset.push_to_hub=false
@@ -41,7 +42,7 @@ from rby1_resfit.data.stage_recorder import HELP, StageRecorder
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "robot.yaml"
 
 
-STAGE_KEYS = {"mode", "config", "meta_dir", "cameras", "mock", "confirm_real"}
+STAGE_KEYS = {"mode", "config", "meta_dir", "cameras", "mock", "confirm_real", "hub_layout"}
 # Forward individual LeRobot fields. Its typed RecordConfig parser checks the
 # selected robot/teleop plugin and rejects unknown fields and abbreviations.
 # Do not accept a second config file or a whole object overriding the CLI.
@@ -182,6 +183,8 @@ def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
     mode = stage.setdefault("mode", "full")
     if mode not in ("full", "align_only"):
         sys.exit("[stage] --stage.mode=full 또는 --stage.mode=align_only 가 필요하다")
+    if stage.setdefault("hub_layout", "root") not in ("root", "sessions"):
+        sys.exit("[stage] --stage.hub_layout=root 또는 sessions를 지정한다")
     if stage.get("mock") not in ("true", "false"):
         sys.exit("[stage] 장비 선택이 필요하다. 실장비는 --real, 모의 녹화는 --mock")
     mock = stage["mock"] == "true"
@@ -246,6 +249,16 @@ def session_suffix(dataset: Any) -> str:
     stamped = copy(dataset)
     stamped.stamp_repo_id()
     return stamped.repo_id[len(dataset.repo_id) :]
+
+
+def hub_destination(repo_id: str, layout: str, stamp: str, root: Path, resume: bool, no_stamp: bool) -> str:
+    """Keep the original recording ID for QA, and reuse the local timestamp on the Hub."""
+    if layout == "sessions" or no_stamp:
+        return repo_id
+    if resume:
+        match = STAMP.search(root.name)
+        stamp = match[0] if match and not repo_id.endswith(match[0]) else ""
+    return repo_id + stamp
 
 
 def validate_destination(
@@ -506,8 +519,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("[stage] 모의 녹화는 별도 경로를 사용해야 한다")
     prefix = root
     root = prefix.with_name(prefix.name + stamp)
-    # Consume the stamp once, on the local session folders. The Hub target
-    # and every episode retain the user's exact repo_id.
+    # Stamp only once. Local metadata retains the input ID to keep sessions mergeable.
+    layout = stage["hub_layout"]
+    hub_id = hub_destination(repo_id, layout, stamp, root, resume, dataset.no_stamp)
     dataset.root = root
     dataset.no_stamp = True
     meta_dir = session_meta_dir(root) if resume else root / RESFIT_META
@@ -568,11 +582,12 @@ def main(argv: list[str] | None = None) -> None:
             # Keep LeRobot's shutdown order: finalize, disconnect, then upload if non-empty.
             def push_session(self: Any, *, tags: list[str] | None, private: bool) -> None:
                 try:
-                    upload_session(root, repo_id, meta_dir=meta_dir, private=private, tags=tags)
+                    upload_session(root, hub_id, meta_dir=meta_dir, private=private, tags=tags, layout=layout)
                 except Exception:
                     retry = [
                         "python", "-m", "rby1_resfit.data.hub_sessions", "upload",
-                        "--repo-id", repo_id, "--source", str(root), "--meta-dir", str(meta_dir),
+                        "--repo-id", hub_id, "--source", str(root), "--meta-dir", str(meta_dir),
+                        "--layout", layout,
                     ]
                     if not private:
                         retry.append("--public")
@@ -581,7 +596,8 @@ def main(argv: list[str] | None = None) -> None:
 
             stack.enter_context(patch.object(lr.LeRobotDataset, "push_to_hub", push_session))
             visibility = "비공개" if dataset.private else "공개 허용"
-            print(f"[stage] HF 업로드 예정 {repo_id}/sessions/{root.name}/ (resfit_meta 포함, {visibility})")
+            destination = f"{hub_id}/sessions/{root.name}/" if layout == "sessions" else hub_id
+            print(f"[stage] HF 업로드 예정 {destination} (resfit_meta 포함, {visibility})")
         project_task = yaml.safe_load(DEFAULT_CONFIG.read_text())["task_prompt"]
         if robot_type != "rby1" or dataset.fps != 30 or dataset.single_task != project_task:
             print("[stage] 프로젝트 기본 설정과 다르다. 녹화 후 학습용 검수를 별도로 확인한다")

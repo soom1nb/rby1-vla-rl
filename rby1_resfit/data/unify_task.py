@@ -8,6 +8,9 @@ and NEW/resfit_meta holds copies, except for the prompt fields: meta/tasks.parqu
 episodes' tasks, every frame's task_index, and the sidecar task of each episode recorded with a
 legacy prompt and task_order final. Other sidecars keep their prompt, so QA still excludes them.
 Then run QA and the converter on NEW as usual.
+
+--confirm-current-task is only for a reviewed batch where every demonstration
+already follows the current motion. Never infer that from the old text alone.
 """
 
 from __future__ import annotations
@@ -49,7 +52,7 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
-def unify(source: Path, output: Path, meta_dir: Path | None = None) -> dict:
+def unify(source: Path, output: Path, meta_dir: Path | None = None, *, confirm_current_task: bool = False) -> dict:
     import pandas as pd
 
     source = Path(source).expanduser().resolve(strict=True)
@@ -69,24 +72,37 @@ def unify(source: Path, output: Path, meta_dir: Path | None = None) -> dict:
             meta = json.loads((folder / name).read_text())
             task = meta["task"]
         except (OSError, ValueError, KeyError, TypeError):
+            if confirm_current_task:
+                raise
             continue  # QA excludes it in the copy too
         if rec["tasks"] != [task]:
             raise ValueError(f"episode {rec['episode_index']}: dataset and sidecar prompts differ")
-        if task in legacy and task != final and meta.get("task_order") == "final":
-            unified[name] = dict(meta, task=final, original_task=task)
+        if confirm_current_task and (
+            meta.get("task_order") not in (None, "final")
+            or meta.get("insert_hand", "left") != "left"
+            or task not in legacy | {final}
+        ):
+            raise ValueError(f"episode {rec['episode_index']}: incompatible task or motion order")
+        if task in legacy and task != final and (confirm_current_task or meta.get("task_order") == "final"):
+            unified[name] = dict(meta, task=final, original_task=meta.get("original_task", task), task_order="final")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".unifying-") as tmp:
         root = Path(tmp) / "root"
         meta_copy = root / RESFIT_META
         shutil.copytree(source, root, copy_function=_link, ignore=shutil.ignore_patterns(RESFIT_META))
         shutil.copytree(folder, meta_copy)  # real copies: later sidecar edits never reach the source
+        # The old archive/root checksums describe the source, not the new task metadata.
+        # hub_sessions.upload_session generates a fresh manifest when publishing.
+        for manifest in (root / "session.json", meta_copy / "session.json"):
+            manifest.unlink(missing_ok=True)
         (root / "meta/tasks.parquet").unlink(missing_ok=True)
         pd.DataFrame({"task_index": [0]}, index=pd.Index([final], name="task")).to_parquet(root / "meta/tasks.parquet")
         _write(root / "meta/info.json", json.dumps(dict(info, total_tasks=1), indent=4) + "\n")
         for path in sorted((root / "meta/episodes").glob("chunk-*/file-*.parquet")):
             _replace_column(path, "tasks", [final])
         for path in sorted((root / "data").glob("chunk-*/file-*.parquet")):
-            _replace_column(path, "task_index", 0)
+            if any(index != 0 for index in pq.read_table(path, columns=["task_index"])["task_index"].to_pylist()):
+                _replace_column(path, "task_index", 0)
         for name, meta in unified.items():
             _write(meta_copy / name, json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
         root.rename(output)
@@ -99,8 +115,11 @@ def main() -> None:
     ap.add_argument("--source", type=Path, required=True)
     ap.add_argument("--meta-dir", type=Path)
     ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--confirm-current-task", action="store_true",
+                    help="Confirm every episode uses left-hand insertion with the right wrist camera observing it.")
     args = ap.parse_args()
-    print(json.dumps(unify(args.source, args.output, args.meta_dir), ensure_ascii=False, indent=2))
+    result = unify(args.source, args.output, args.meta_dir, confirm_current_task=args.confirm_current_task)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

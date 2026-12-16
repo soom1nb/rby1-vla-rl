@@ -10,7 +10,7 @@
 
 RB-Y1(Model M, v1.2)이 수행할 작업은 다음과 같다.
 1. 왼손이 책상 위 커넥터를 먼저 집고, 오른손이 헤드를 잡는다.
-2. 방향을 맞추며 왼손에 다시 전달하고 오른손은 보드 지지 자세로 이동한다.
+2. 방향을 맞추며 왼손에 다시 전달하고 오른쪽 손목 카메라를 커넥터와 포트 쪽으로 향한다.
 3. 왼손이 포트 앞에서 정밀하게 정렬하고 끝까지 삽입한다.
 
 이 전체 작업을 π0.5로 학습한다. 이후 **손 B의 정밀 정렬 시작부터 완전 삽입까지** 구간만 ResFiT 방식의 residual RL로 실로봇에서 추가 학습해, 완전 체결률을 높인다.
@@ -22,12 +22,12 @@ RB-Y1(Model M, v1.2)이 수행할 작업은 다음과 같다.
 | 1 최초 파지 | 왼손으로 책상 위 커넥터를 잡음 | π0.5 |
 | 2 헤드 파지 | 오른손으로 헤드를 잡고 왼손이 놓음 | π0.5 |
 | 3 재파지 | 방향을 맞추면서 왼손이 다시 잡고 오른손이 놓음 | π0.5 |
-| 4 보드 앞 접근 | 왼손은 포트 앞으로, 오른손은 고정된 보드 지지 자세로 이동 | π0.5 |
+| 4 보드 앞 접근 | 왼손은 포트 앞으로, 오른손은 손목 카메라에 커넥터와 포트가 보이도록 이동 | π0.5 |
 | 5 정밀 정렬 | 왼손으로 포트 중심 오차 보정 | π0.5 + residual |
-| 6 완전 삽입 | 오른손 지지 동작 유지, 왼손으로 완전 체결 | π0.5 + residual |
+| 6 완전 삽입 | 오른쪽 손목 카메라 시야 유지, 왼손으로 완전 체결 | π0.5 + residual |
 
 - 손 A = 오른손, 손 B = 왼손이다. config는 `insert_hand: left`다(ADR-020).
-- 언어 지시문은 하나만 쓴다: `"Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand."`(ADR-027)
+- 공통 언어 지시문은 다음과 같다. `"Pick up the connector with your left hand, grasp its head with your right hand, and align it as you pass it back to your left hand. Keep the connector and port in view of the right wrist camera while inserting the connector with your left hand."`(ADR-050)
 - 제어 모드는 시연과 실행 모두 position 모드다(ADR-022).
 - RL 구간은 핸드투핸드가 끝난 뒤 손 B의 정밀 정렬 시작부터 완전 삽입까지다. 시작 시점은 `docs/04_task_spec.md`의 자동 규칙으로 판정한다.
 

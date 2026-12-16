@@ -13,8 +13,8 @@
 
 | 항목 | 값 | 근거 |
 |---|---|---|
-| 손 배치 | 손 A = 오른손(헤드 파지, 보드 지지), 손 B = 왼손(최초 파지, 재파지, 정렬, 삽입). config `insert_hand: left` | ADR-020 |
-| 지시문 | `configs/robot.yaml`의 `task_prompt` 하나: `Pick up the connector with your left hand, grasp its head with your right hand, align it as you pass it back to your left hand, then support the board with your right hand while inserting the connector into the port with your left hand.` | ADR-035 |
+| 손 배치 | 손 A = 오른손(헤드 파지, 손목 카메라로 삽입 관찰), 손 B = 왼손(최초 파지, 재파지, 정렬, 삽입). config `insert_hand: left` | ADR-050 |
+| 지시문 | `configs/robot.yaml`의 `task_prompt` 하나: `Pick up the connector with your left hand, grasp its head with your right hand, and align it as you pass it back to your left hand. Keep the connector and port in view of the right wrist camera while inserting the connector with your left hand.` | ADR-050 |
 | 이전 지시문 | `legacy_task_prompts`에 적힌 지시문(이전 `pick up the connector, hand it over to the other hand, and insert it into the port`)으로 녹화한 시연은 운영자가 동작 순서를 `--task-order final`로 기록한 것만 QA가 받는다. 옛 순서(`legacy`)이거나 기록이 없으면 제외한다. 받은 시연의 검수 결과와 v2.1 변환·a_base 사전계산은 최종 지시문을 쓴다 | ADR-042, ADR-044 |
 | 제어 모드 | position 모드(`use_impedance=false`, 공식 기본). 시연과 실행이 같다 | ADR-022 |
 | 단계 키 | 보조자가 녹화 래퍼 터미널(ssh)에서 키를 누른다 | ADR-023 |
@@ -37,7 +37,7 @@
 
 ## 2. 시연 구성
 
-전체 녹화 순서는 왼손 최초 파지 → 오른손 헤드 파지와 왼손 놓기 → 방향을 맞추며 왼손 재파지 → 오른손 놓기와 보드 지지, 왼손 포트 접근 → 정밀 정렬 → 완전 삽입이다. 보조자는 포트 앞 정밀 정렬 시작에만 `a`를 누른다. 재전달 과정의 방향 맞추기는 이 경계보다 앞선다. 정렬 전용 녹화는 재파지까지 마친 상태에서 시작한다. 양손 전환 순서는 영상을 보며 검수한다.
+전체 녹화 순서는 왼손 최초 파지 → 오른손 헤드 파지와 왼손 놓기 → 방향을 맞추며 왼손 재파지 → 오른손 놓기와 손목 카메라 시야 확보, 왼손 포트 접근 → 정밀 정렬 → 완전 삽입이다. 보조자는 포트 앞 정밀 정렬 시작에만 `a`를 누른다. 재전달 과정의 방향 맞추기는 이 경계보다 앞선다. 정렬 전용 녹화는 재파지까지 마친 상태에서 시작한다. 양손 전환 순서는 영상을 보며 검수한다.
 
 | 종류 | 수 | 래퍼 모드 | 시작 상태 | 끝 |
 |---|---|---|---|---|
@@ -68,7 +68,7 @@
 | `--dataset.num_episodes` | 기본 50개다. 이어 녹화 시 추가할 개수를 뜻한다. |
 | `--dataset.episode_time_s`, `--dataset.reset_time_s` | 녹화와 리셋 각각 60초다. 길게 찍으려면 두 옵션을 늘린다. |
 | `--dataset.fps` | 기본 30 Hz다. 지정한 양의 정수로 녹화하고 JSON과 NPZ에도 같은 시간 기준을 쓴다. |
-| `--dataset.push_to_hub` | 기본 `false`다. `true`면 HF의 `sessions/<세션명>/`에 LeRobot 데이터와 `resfit_meta/`의 JSON·NPZ를 함께 올린다. |
+| `--dataset.push_to_hub` | 기본 `false`다. `true`면 HF에 세션별 저장소를 만들고 최상위에 LeRobot 데이터와 `resfit_meta/`를 올린다. 이전 보관 방식은 `--stage.hub_layout=sessions`다. |
 | `--dataset.private` | 기본 `true`다. 공개 업로드를 허용하려면 `false`를 지정한다. |
 | `--play_sounds` | 기본 `true`다. 음성 안내를 끄려면 `false`를 지정한다. |
 | `--dataset.no_stamp` | 기본은 새 세션 폴더에 날짜와 시간을 붙인다. `true`면 입력한 경로 그대로 쓴다. |
@@ -77,7 +77,7 @@
 
 - `record_with_stages.py`가 생략한 기본값을 채우고 LeRobot의 `RecordConfig`로 한 번 해석한다. 동일한 설정을 녹화 루프와 별도 기록에 전달한다. `--robot.address`, `--robot.cameras` 등 명령행 설정은 YAML보다 우선한다.
 - 프로젝트 학습용 시연은 30 Hz, 카메라 3개, 두 팔과 그리퍼, 정해진 작업 순서와 지시문을 사용한다. 다른 설정으로 녹화한 데이터의 학습 가능 여부는 §6의 검수 결과로 확인한다.
-- 새 세션은 기본적으로 `--dataset.root`에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 생략하면 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`가 된다. JSON과 NPZ는 `<세션 폴더>/resfit_meta/`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 입력한 `repo_id`는 그대로 유지한다.
+- 새 세션은 기본적으로 `--dataset.root`에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 생략하면 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`가 된다. JSON과 NPZ는 `<세션 폴더>/resfit_meta/`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 검수와 병합에 쓰는 JSON의 `repo_id`는 그대로 유지한다. 기본 HF 저장소명에는 로컬과 같은 시각을 한 번 붙인다.
 - **이어 녹화**: 특정 세션에 더 녹화하려면 `--resume=true`와 함께 그 세션 폴더(날짜 포함)를 `--dataset.root`로 준다. 이때는 날짜를 붙이지 않는다. 같은 세션에서 작업 문장은 바꿀 수 있다. FPS나 데이터 구조가 달라지면 새 세션을 만든다.
 - 녹화 프로세스 안에서 아래 함수를 감싸고 종료 시 원래 함수를 복구한다. 래퍼는 기존 UPC 플러그인과의 호환을 위해 전송 전에 플러그인과 동일한 관절·그리퍼 제한을 적용한다. LeRobot `action`에는 이 목표 명령을 저장한다. 실제 관절 위치는 `observation.state`와 별도 기록에서 확인한다.
 

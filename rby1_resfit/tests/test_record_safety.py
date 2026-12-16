@@ -70,6 +70,7 @@ class StartupTests(unittest.TestCase):
                 stages.main(self.valid[:1] + replacement + self.valid[2:])
         for option in (
             "--stage.cameras=cli",
+            "--stage.hub_layout=typo",
             "--stage.confirm_real=true",
             "--config_path=override.yaml",
             "--stage.mode=align_only",
@@ -175,7 +176,7 @@ class StartupTests(unittest.TestCase):
             stages.main(base + ["--dataset.single_task=second", "--resume=true",
                                 "--dataset.push_to_hub=true", "--dataset.private=true", "--dataset.tags=[test]"])
             upload.assert_called_once_with(
-                root, "team/capture", meta_dir=root / "resfit_meta", private=True, tags=["test"]
+                root, "team/capture", meta_dir=root / "resfit_meta", private=True, tags=["test"], layout="root"
             )
             self.assertTrue(any((root / "videos").rglob("*.mp4")))
             info = json.loads((root / "meta/info.json").read_text())
