@@ -201,6 +201,7 @@
   - 고침: U-02(안전 필드에 `action_mode`, `ee_dt`, 유지 시간·점프 임계·게인 추가, `*.config_path` 거부), U-04(데이터셋 밖 `meta_dir`면 업로드 안내에 "올라가지 않음" 표시), U-05(c)(`merge_sessions` 폴더 이름을 `resolve()` 후 사용), U-06(모의 녹화 표준 ID 검사에서 시각 꼬리 제거), U-07(`merge_sessions --push_to_hub` 형식 검사를 병합 전에).
   - 결함 아님: U-01(`timing()`이 `dt_max_ms`를 반환, `validate_timing` 참조 없음), U-08(테스트 ID는 `team/vlarl`).
   - 유지: U-03(`--dataset.root`에도 시각을 붙이는 것은 ADR-049 결정. 공식은 같은 root 재실행 시 거부), U-05(a)(b)(이전 세션 JSON의 절대경로·`note`는 업로드 전 사용자가 확인. 문서에 안내), U-09(P3, 동일성 검사로 오용 차단).
+  - 재확인(`gemini_recheck_adr051b_20261217.md`): 9건 중 동의 7, 부분 동의 2(U-01·U-05, 첨부 밖 파일 미확인), 새 P0/P1 없음, 푸시 가능.
 
 ### 결정
 - ADR-051.
