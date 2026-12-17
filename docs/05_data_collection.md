@@ -75,7 +75,7 @@
 
 예전처럼 `$HOME/datasets` 아래에 저장하려면 매번 같은 `--dataset.root="$HOME/datasets/vlarl"`을 붙인다.
 
-- `record_with_stages.py`는 로봇·텔레옵·카메라·지시문처럼 LeRobot이 모르는 프로젝트 값만 채우고 LeRobot의 `RecordConfig`로 한 번 해석한다. 나머지 기본값과 세션 시각, HF 업로드는 `lerobot_record.record()`가 그대로 처리한다. `--real`에서는 `--robot.*` 안전 한계 옵션(속도·가속·토크·강성·감쇠·임피던스·최소 시간·램프)을 거부한다(docs/08 §7). 동일한 설정을 녹화 루프와 별도 기록에 전달한다. `--robot.address`, `--robot.cameras` 등 명령행 설정은 YAML보다 우선한다.
+- `record_with_stages.py`는 로봇·텔레옵·카메라·지시문처럼 LeRobot이 모르는 프로젝트 값만 채우고 LeRobot의 `RecordConfig`로 한 번 해석한다. 나머지 기본값과 세션 시각, HF 업로드는 `lerobot_record.record()`가 그대로 처리한다. `--real`에서는 `--robot.*` 제어 방식과 안전 한계 옵션(속도·가속·토크·강성·감쇠·임피던스·최소 시간·램프·유지 시간·점프 임계·게인)을 거부한다(docs/08 §7). 동일한 설정을 녹화 루프와 별도 기록에 전달한다. `--robot.address`, `--robot.cameras` 등 명령행 설정은 YAML보다 우선한다.
 - 프로젝트 학습용 시연은 30 Hz, 카메라 3개, 두 팔과 그리퍼, 정해진 작업 순서와 지시문을 사용한다. 다른 설정으로 녹화한 데이터의 학습 가능 여부는 §6의 검수 결과로 확인한다.
 - 새 녹화는 LeRobot `DatasetRecordConfig.stamp_repo_id`로 ID에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 폴더는 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`이고, `--dataset.root`를 주면 그 끝에 같은 시각을 붙인다. HF 저장소 이름도 같다. JSON과 NPZ는 `<세션 폴더>/resfit_meta/`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 검수와 병합에 쓰는 JSON의 `repo_id`는 시각 없는 녹화 ID로 유지하고, `dataset_root`에는 폴더 이름만 남긴다. 이어 녹화는 시각이 붙은 ID와 `--resume=true`를 쓴다.
 - **이어 녹화**: 특정 세션에 더 녹화하려면 `--resume=true`와 함께 그 세션 폴더(날짜 포함)를 `--dataset.root`로 준다. 이때는 날짜를 붙이지 않는다. 같은 세션에서 작업 문장은 바꿀 수 있다. FPS나 데이터 구조가 달라지면 새 세션을 만든다.

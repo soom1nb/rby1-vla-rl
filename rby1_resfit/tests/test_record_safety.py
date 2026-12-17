@@ -55,12 +55,13 @@ class StartupTests(unittest.TestCase):
         self.assertIsNone(stages.arg_value(args, "--dataset.push_to_hub"))
         self.assertIsNone(stages.arg_value(args, "--dataset.private"))
         for field in ("--robot.acceleration_limit_scale=60", "--robot.wrist_velocity_limit_scale=20",
-                      "--robot.use_impedance=true", "--robot.normal_min_time=0.01"):
+                      "--robot.use_impedance=true", "--robot.normal_min_time=0.01", "--robot.action_mode=ee",
+                      "--robot.ee_hold_time=600", "--robot.ee_reset_position_threshold=1"):
             with self.subTest(field=field), self.assertRaisesRegex(SystemExit, "안전 한계"):
                 stages.validate_options(*stages.split_args(argv + [field]), self.cfg)
             mock_argv = ["--mock"] + argv[1:] + [field]
             stages.validate_options(*stages.split_args(mock_argv), self.cfg)
-        for flag in ("--mock", "--stage.mock=false", "--stage.confirm_real=true",
+        for flag in ("--mock", "--stage.mock=false", "--stage.confirm_real=true", "--robot.config_path=x.yaml",
                      "--dataset.fps=0", "--dataset.push_to_hub=treu", "--dataset.num_episodes=5"):
             with self.subTest(flag=flag), self.assertRaises(SystemExit):
                 stages.validate_options(*stages.split_args(argv + [flag]), self.cfg)
@@ -91,6 +92,7 @@ class StartupTests(unittest.TestCase):
                 stages.main(self.valid + [option])
         for i, override in (
             (4, "--dataset.repo_id=local/rby1_connector_pilot"),
+            (4, "--dataset.repo_id=local/rby1_connector_insertion_20261217_120000"),
             (5, "--dataset.push_to_hub=typo"),
             (6, "--dataset.fps=-1"),
         ):

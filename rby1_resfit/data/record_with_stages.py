@@ -42,7 +42,10 @@ DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "robot.yaml"
 STAGE_KEYS = {"mode", "config", "meta_dir", "cameras", "mock", "confirm_real"}
 # Speed, torque and stiffness limits of the robot plugin are safety parameters (docs/08 §7).
 # A real recording uses robot.yaml / plugin defaults, never a one-off CLI value.
-SAFETY_FIELD = re.compile(r"robot\.\w*(limit|stiffness|damping|impedance|min_time|ramp)\w*(\.\w+)*")
+SAFETY_FIELD = re.compile(
+    r"robot\.(action_mode|ee_dt|\w*(limit|stiffness|damping|impedance|min_time|ramp|threshold|hold_time|factor|gains)\w*)"
+    r"(\.\w+)*"
+)
 # Forward individual LeRobot fields. Its typed RecordConfig parser checks the
 # selected robot/teleop plugin and rejects unknown fields and abbreviations.
 # Do not accept a second config file or a whole object overriding the CLI.
@@ -78,6 +81,8 @@ def split_args(argv: list[str]) -> tuple[dict[str, str], list[str]]:
         key = ALIASES.get(key, key)
         if not tok.startswith("--") or key in seen or not value.strip() or value.startswith("--"):
             sys.exit(f"[stage] 중복 또는 잘못된 인자 {tok}")
+        if key.split(".")[-1] == "config_path":
+            sys.exit(f"[stage] 설정 파일 인자는 받지 않는다 --{key}")
         seen.add(key)
         if key.startswith("stage.") and key[6:] in STAGE_KEYS:
             stage[key[6:]] = value
@@ -214,7 +219,7 @@ def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
     repo_id = arg_value(args, "--dataset.repo_id")
     if not repo_id or not re.fullmatch(r"[\w-]+/[\w-]+", repo_id):
         sys.exit("[stage] --dataset.repo_id=소유자/이름 이 필요하다")
-    if mock and repo_id in (cfg["dataset"]["repo_id"], cfg["dataset"]["pilot_repo_id"]):
+    if mock and STAMP.sub("", repo_id) in (cfg["dataset"]["repo_id"], cfg["dataset"]["pilot_repo_id"]):
         sys.exit("[stage] 모의 녹화는 별도 데이터셋을 사용해야 한다")
 
     rby1 = arg_value(args, "--robot.type") == "rby1"
@@ -568,8 +573,9 @@ def main(argv: list[str] | None = None) -> None:
             stack.enter_context(patch.object(lr, "log_say", log_say))
         if dataset.push_to_hub:
             visibility = {True: "비공개", False: "공개"}.get(dataset.private, "HF 계정 기본값(개인 계정은 공개)")
+            sidecars = "resfit_meta/ 포함" if meta_dir == root / RESFIT_META else f"데이터셋 밖 {meta_dir}는 올라가지 않음"
             print(f"[stage] 녹화가 끝나면 LeRobot push_to_hub로 {dataset.repo_id}에 올린다 "
-                  f"(resfit_meta/ 포함, {visibility}). 올리지 않으려면 --dataset.push_to_hub=false")
+                  f"({sidecars}, {visibility}). 올리지 않으려면 --dataset.push_to_hub=false")
         project_task = yaml.safe_load(DEFAULT_CONFIG.read_text())["task_prompt"]
         if robot_type != "rby1" or dataset.fps != 30 or dataset.single_task != project_task:
             print("[stage] 프로젝트 기본 설정과 다르다. 녹화 후 학습용 검수를 별도로 확인한다")

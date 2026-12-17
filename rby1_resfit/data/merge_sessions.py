@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -90,11 +91,11 @@ def merge(sources: list[Path], output: Path, *, repo_id: str | None = None) -> d
                     # Folder names only: resfit_meta/ is uploaded with the dataset.
                     meta["source_dataset_root"] = Path(
                         meta.get("source_dataset_root") or meta.get("dataset_root") or source
-                    ).name
+                    ).resolve().name
                     meta.setdefault("source_episode_index", old)
                     meta.setdefault("source_repo_id", meta["repo_id"])
                     meta["repo_id"] = repo_id
-                    meta["dataset_root"] = output.name
+                    meta["dataset_root"] = output.resolve().name
                     text = json.dumps(meta, indent=2, ensure_ascii=False) + "\n"
                     (meta_copy / f"episodes/episode_{new:06d}.json").write_text(text)
                 new += 1
@@ -110,6 +111,8 @@ def main() -> None:
     ap.add_argument("--repo-id", "--dataset.repo_id", dest="repo_id", choices=CONNECTOR_REPOS)
     ap.add_argument("--push_to_hub", metavar="OWNER/NAME", help="Upload the merged dataset with LeRobot's push_to_hub")
     args = ap.parse_args()
+    if args.push_to_hub and not re.fullmatch(r"[\w.-]+/[\w.-]+", args.push_to_hub):
+        ap.error("--push_to_hub takes the Hub dataset ID, OWNER/NAME")
     result = merge(args.sources, args.output, repo_id=args.repo_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if args.push_to_hub:

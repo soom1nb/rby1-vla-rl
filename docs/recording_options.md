@@ -77,7 +77,7 @@ vlarl_YYYYMMDD_HHMMSS/
 공식 `lerobot-record`와 같다. 기본값이 `--dataset.push_to_hub=true`이므로, 한 에피소드 이상 저장하고 세션을 마치면 LeRobot이 인코딩·저장과 장비 연결 해제를 마친 뒤 `LeRobotDataset.push_to_hub`로 위의 시각이 붙은 저장소에 올린다. UPC에서 먼저 `hf auth login`으로 쓰기 권한이 있는 계정에 로그인한다. 올리지 않으려면 `--dataset.push_to_hub=false`를 붙인다. 시작 로그의 `[stage] 녹화가 끝나면 LeRobot push_to_hub로 …`에서 목적지와 공개 범위를 확인한다.
 
 - 공개 범위: `--dataset.private`을 생략하면 LeRobot 기본값(`None`)이라 HF 계정 기본값을 따른다. **개인 계정이면 공개 저장소가 된다.** 비공개로 올리려면 `--dataset.private=true`를 붙인다.
-- 올라가는 내용: 데이터셋 폴더 전체(`images/` 제외)다. `resfit_meta/`의 판정·정렬 JSON과 토크·전류 NPZ도 함께 올라간다. JSON의 `dataset_root`에는 폴더 이름만 기록한다. 메모 `note`는 그대로 올라가므로 개인 정보를 적지 않는다. 데이터셋 카드와 `v3.0` 태그는 LeRobot이 만든다. 카드의 **Visualize Dataset**으로 영상과 상태·행동을 볼 수 있다.
+- 올라가는 내용: 데이터셋 폴더 전체(`images/` 제외)다. `resfit_meta/`의 판정·정렬 JSON과 토크·전류 NPZ도 함께 올라간다. JSON의 `dataset_root`에는 폴더 이름만 기록한다. 메모 `note`는 그대로 올라가므로 개인 정보를 적지 않는다. 이 방식 전에 녹화한 세션을 이어 녹화하면 이전 JSON의 `dataset_root`에 로컬 절대경로가 남아 있을 수 있으니 공개 업로드 전에 확인한다. 데이터셋 카드와 `v3.0` 태그는 LeRobot이 만든다. 카드의 **Visualize Dataset**으로 영상과 상태·행동을 볼 수 있다.
 - `q`로 세션을 끝내려면 `1` 또는 `0`으로 판정한 뒤 `Reset the environment` 중에 누른다. 판정 전에 `q`를 누른 에피소드는 `aborted`로 저장된다. 영상으로 완전 체결을 확인했다면 `python -m rby1_resfit.data.edit_stage_meta --source <세션 폴더> --episode N --success true`로 판정을 기록한다(`outcome_source=manual`).
 - 업로드가 실패해도 로컬 데이터는 그대로 남는다. 같은 LeRobot 함수로 다시 올린다.
 
@@ -164,7 +164,7 @@ python -m rby1_resfit.data.unify_task \
 | `--dataset.encoder_threads` | 자동 | 인코더 스레드 수를 지정한다. |
 | `--dataset.rgb_encoder.vcodec` | `libsvtav1` | RGB 영상 코덱이다. `h264`, `hevc`, `auto` 등도 지정할 수 있다. 장비와 설치 환경에 따라 지원 범위가 다르다. |
 
-`--help` 또는 `-h`로 요약을 본다. `--dataset.vcodec`은 `--dataset.rgb_encoder.vcodec`의 별칭이다. 두 이름을 동시에 쓰면 중복으로 처리한다. 표에 없는 LeRobot의 `robot.*`, `teleop.*`, `dataset.*` 세부 옵션도 선택한 플러그인과 설치 버전에서 지원하면 그대로 사용할 수 있다. 단 `--real`에서는 `--robot.*` 중 속도·가속·토크·강성·감쇠·임피던스·최소 시간·램프 한계 옵션을 받지 않는다. 이 값들은 안전 파라미터라 승인 후 설정 파일로만 바꾼다([docs/08 §7](08_safety.md)).
+`--help` 또는 `-h`로 요약을 본다. `--dataset.vcodec`은 `--dataset.rgb_encoder.vcodec`의 별칭이다. 두 이름을 동시에 쓰면 중복으로 처리한다. 표에 없는 LeRobot의 `robot.*`, `teleop.*`, `dataset.*` 세부 옵션도 선택한 플러그인과 설치 버전에서 지원하면 그대로 사용할 수 있다. 단 `--real`에서는 `--robot.*` 중 제어 방식(`action_mode`)과 속도·가속·토크·강성·감쇠·임피던스·최소 시간·램프·유지 시간·점프 임계·게인 옵션을 받지 않는다. 설정 파일 인자(`--robot.config_path` 등)는 모드와 상관없이 받지 않는다. 이 값들은 안전 파라미터라 승인 후 설정 파일로만 바꾼다([docs/08 §7](08_safety.md)).
 
 ## 기준 코드
 

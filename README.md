@@ -36,7 +36,7 @@ UPC에서 `hf auth login`으로 로그인한 뒤 `hf auth whoami`로 계정을 �
 - `Recording episode 0`부터 첫 시연을 시작한다. 왼손으로 집고 오른손으로 헤드를 잡아 왼손에 다시 건넨다. 오른쪽 손목 카메라에 커넥터와 포트가 보이는 상태에서 왼손으로 포트 앞 정밀 정렬을 시작할 때 `a`, 완전 체결 시 `1`, 실패 시 `0`을 누른다.
 - `←`는 저장 전 다시 찍기, `→`는 현재 구간 종료, `q`는 세션 종료다. `→`만으로 성공 처리되지 않는다. 인코딩 중에는 `q`만 받는다. 판정 전에 `q`로 끝난 시연은 영상으로 확인한 뒤 `edit_stage_meta --success true|false`로 판정을 남긴다.
 - 같은 ID로 반복 실행하면 LeRobot처럼 매번 날짜와 시간이 붙은 **새 ID와 새 폴더**가 생긴다. 새 세션은 `data/`, `meta/`, `videos/`, `resfit_meta/`를 담은 `dataset=…` 폴더 하나다. 이전 형식은 세션 옆의 `<세션>_resfit_meta/`도 함께 보관한다. `--dataset.root="$HOME/datasets/vlarl"`로 저장 위치를 고정해도 새 세션에 시간이 붙는다. 이어 녹화는 시각이 붙은 ID와 `--resume=true`를 쓴다.
-- `--real`에서는 `--robot.*`의 속도·가속·토크·강성·감쇠·임피던스 한계 옵션을 받지 않는다(안전 파라미터, [docs/08 §7](docs/08_safety.md)).
+- `--real`에서는 `--robot.*`의 제어 방식과 속도·가속·토크·강성·감쇠·임피던스 등 한계 옵션을 받지 않는다(안전 파라미터, [docs/08 §7](docs/08_safety.md)).
 - 이미 수집한 데이터는 [수집 안내 §6](docs/05_data_collection.md)에서 단일 세션 검수 또는 여러 ID 병합 방법을 확인한다.
 
 [수집용 키](docs/recording_keys.md) · [파일럿과 검수](docs/05_data_collection.md) · [학습 및 실행기](rby1_resfit/README.md)

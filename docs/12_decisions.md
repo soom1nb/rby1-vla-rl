@@ -366,7 +366,7 @@
   3. QA 주기 검사는 경고(`timing_warning`)로 바꾼다. 판정 전 `q`로 끝난 시연은 영상 확인 후 `edit_stage_meta`로 판정하면(`outcome_source=manual`) 채택한다. 학습 패키지의 87개 전용 예외는 필요 없다.
   4. openpi 등록 config와 `connector_dataset.py` 검사는 유지하고, 나머지는 공식 `compute_norm_stats.py` → `train.py` → `zmq_policy_server.py` → `lerobot-robot-client --backend=pi05_zmq`를 따른다. 추론 `--task`는 `robot.yaml`의 `task_prompt`와 같아야 한다.
   5. `third_party/lerobot`의 카메라 변경을 되돌리고 `rby1_resfit/robot/camera_stamps.py`로 옮긴다(`docs/02` §10).
-  6. 실장비 녹화에서 `--robot.*` 안전 한계 옵션은 받지 않는다(`docs/08` §7).
+  6. 실장비 녹화에서 `--robot.*` 제어 방식·안전 한계 옵션은 받지 않는다(`docs/08` §7).
 - 주의: 모의 녹화와 테스트도 기본으로 업로드하므로 `--dataset.push_to_hub=false`를 붙인다.
 - 기록: `lerobot_version`은 실제로 불러온 LeRobot 소스의 `pyproject.toml` 버전을 쓴다(env.sh의 0.6.2). 설치된 wheel 버전(0.7.0 등)이 아니다.
 
