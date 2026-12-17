@@ -34,7 +34,7 @@ import numpy as np
 
 from rby1_resfit.data.qa_episodes import review_episodes, validate_episode
 from rby1_resfit.data.session_paths import session_meta_dir
-from rby1_resfit.data.validate_samples import timing, validate_samples, validate_timing
+from rby1_resfit.data.validate_samples import timing, validate_samples
 
 DEFAULT_URDF = Path(__file__).resolve().parents[2] / "rby1-sdk/models/rby1m/urdf/model_v1.2.urdf"
 PCTS = (50, 99, 99.9)
@@ -63,8 +63,7 @@ def _validated(items: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
     for meta, z in items:
         try:
             validate_episode(meta)
-            validate_samples(meta, z)
-            validate_timing(meta, z)
+            validate_samples(meta, z)  # cadence is reported per episode (timing), as in QA
         except (ValueError, TypeError, KeyError):
             continue
         valid.append((meta, z))

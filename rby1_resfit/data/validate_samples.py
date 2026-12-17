@@ -54,8 +54,13 @@ def timing(meta: dict, z: dict) -> dict:
     }
 
 
-def validate_timing(meta: dict, z: dict) -> None:
-    """Apply docs/05 §5 cadence criteria after validate_samples."""
+def timing_warning(meta: dict, z: dict) -> str | None:
+    """docs/05 §5 cadence criteria. A warning only: lerobot-record has no such filter, and frames,
+    observations and clocks are already checked by validate_samples."""
     report = timing(meta, z)
     if report["fps_median"] < 29.5 or report["dropped_gt_1.5x"] >= 0.01 * (report["frames"] - 1):
-        raise ValueError("recording cadence outside pilot tolerances")
+        return (
+            f"recording cadence outside pilot tolerances (median {report['fps_median']:.2f} Hz, "
+            f"{report['dropped_gt_1.5x']} gaps > 1.5 frames, max {report['dt_max_ms']:.0f} ms)"
+        )
+    return None

@@ -196,6 +196,8 @@ class TestFilter(unittest.TestCase):
             validate_episode(dict(episodes[0], keys=keys, note=""))
         with self.assertRaises(ValueError):
             validate_episode(dict(episodes[0], keys=newer + [{"key": "q"}]))
+        # A stop-key episode whose outcome was set from the video (edit_stage_meta) is accepted.
+        validate_episode(dict(episodes[0], keys=newer + [{"key": "q"}], outcome_source="manual"))
 
     def test_corrupt_or_swapped_telemetry(self):
         first = self.sidecar / "torque/episode_000001.npz"

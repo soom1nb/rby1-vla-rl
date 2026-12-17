@@ -20,7 +20,7 @@
 
 ## 2. 정규화와 본 학습
 
-GPU 서버에 동기화한 OpenPI 환경에서 실행한다. 이 저장소의 `uv.lock`은 LeRobot `0cf8648`과 `datasets 3.6.0`을 사용한다. 녹화용 LeRobot 0.6.2와 `datasets 4.x`는 별도 환경에서 사용한다. `HF_LEROBOT_HOME`은 `docs/05` §6에서 변환한 `local/` 폴더의 상위 경로다. 아래 명령은 전체 FT용이다. LoRA는 `cfg=pi05_rby1_connector_lora`로 바꾼다.
+공식 흐름(`rby1-openpi/README.md:59-125`)과 같다: v3 수집본 → v2.1 변환 → `compute_norm_stats.py` → `train.py`. HF에 올린 녹화는 `hf download <ID> --repo-type dataset --local-dir <폴더>`로 받아 `docs/05` §6의 병합·검수·변환을 거친다. GPU 서버에 동기화한 OpenPI 환경에서 실행한다. 이 저장소의 `uv.lock`은 LeRobot `0cf8648`과 `datasets 3.6.0`을 사용한다. 녹화용 LeRobot 0.6.2와 `datasets 4.x`는 별도 환경에서 사용한다. `HF_LEROBOT_HOME`은 `docs/05` §6에서 변환한 `local/` 폴더의 상위 경로다. 아래 명령은 전체 FT용이다. LoRA는 `cfg=pi05_rby1_connector_lora`로 바꾼다.
 
 ```bash
 set -e
@@ -54,9 +54,11 @@ uv run src/openpi/serving/zmq_policy_server.py --config-name "$cfg" --checkpoint
 ```bash
 lerobot-robot-client --backend=pi05_zmq --robot.type=rby1 --robot.address=192.168.30.1:50051 \
   --robot.cameras='<녹화와 동일>' --server_address=<옆PC_IP>:5555 \
-  --task="<언어 지시문>" --actions_per_chunk=40 --chunk_size_threshold=0.5 --aggregate_fn_name=weighted_average
+  --task="$(python -c 'import yaml; print(yaml.safe_load(open("../rby1_resfit/configs/robot.yaml"))["task_prompt"])')" \
+  --actions_per_chunk=40 --chunk_size_threshold=0.5 --aggregate_fn_name=weighted_average
 ```
 - 근거: `rby1-openpi/README.md:187-190`, `LRA/robot_client.py:50-58`, `LRA/configs.py:119,133,136`
+- `--task`는 학습 데이터의 지시문(`robot.yaml`의 `task_prompt`, ADR-050)과 글자까지 같아야 한다. 변환기가 모든 에피소드를 이 문장으로 통일하므로 옛 지시문을 쓰면 학습 분포 밖 입력이 된다.
 - `--actions_per_chunk`는 ZMQ에서 쓰이지 않지만 필수 인자다.
 
 **B. 정렬 시작 조건에서 π0.5 단독 실행.** `rby1_resfit.executor.episode_runner.collect`의 `mode="base_only"`가 A/B 기준선이다. 실험군은 `mode="eval"`을 쓴다. 두 조건 모두 정렬 시작 시 청크를 초기화하고 40개 예측 중 앞 20개를 같은 순서와 주기로 사용한다. A의 비동기 전체 평가와 분리해 집계한다. 실장비 연결 전에는 환경 어댑터, 비상 정지, 실측 제한값과 포트 좌표계를 별도로 검증한다.

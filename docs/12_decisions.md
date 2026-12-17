@@ -356,6 +356,20 @@
 - 실제 동작이 이 순서와 일치한다고 확인한 시연만 새 지시문으로 통일한다. 기존 지시문은 original_task로 보존하고 task_order를 final로 표시한다. 성공 여부와 정렬 시점, 주기 검수 기준은 유지한다.
 - 녹화, v2.1 변환, π0.5 학습·추론, 시연 버퍼 사전계산에 같은 지시문을 사용한다. 이전 지시문으로 만든 변환본과 시연 버퍼는 다시 생성한다.
 
+### ADR-051 녹화·업로드·학습 경로를 공식 LeRobot과 맞춤 (2026-12-17)
+
+- 2026-12-17 / 확정 / 사용자
+- 배경: `feature/recording-review-fixes`로 87개를 수집해 `soominb/vlarl_real`에 올렸다. 래퍼가 Hub 기본값(업로드 끔, 비공개)과 자체 업로더(`hub_sessions.py`, 세션 체크섬 `session.json`)를 따로 두어 `lerobot-record`와 동작이 달랐다. 엄격 주기 QA는 UPC 루프(29.4~29.6 Hz)에서 86개 성공 중 30개만 받아, 학습 패키지가 87개용 예외를 코드에 고정했다.
+- 결정:
+  1. 데이터 형식은 유지한다: LeRobot v3 + 데이터셋 폴더 안 `resfit_meta/`(수집한 87개와 호환).
+  2. 녹화 옵션 기본값·세션 시각·업로드는 `lerobot_record.record()`에 맡긴다. `push_to_hub=true`, `private=None`(개인 계정은 공개), 모의 녹화도 같다. `hub_sessions.py`와 `--stage.hub_layout`은 삭제한다. 업로드는 `LeRobotDataset.push_to_hub`, 다운로드는 `hf download`, 병합 업로드는 `merge_sessions --push_to_hub`(같은 함수)다. JSON의 `dataset_root`, `source_dataset_root`는 폴더 이름만 남긴다.
+  3. QA 주기 검사는 경고(`timing_warning`)로 바꾼다. 판정 전 `q`로 끝난 시연은 영상 확인 후 `edit_stage_meta`로 판정하면(`outcome_source=manual`) 채택한다. 학습 패키지의 87개 전용 예외는 필요 없다.
+  4. openpi 등록 config와 `connector_dataset.py` 검사는 유지하고, 나머지는 공식 `compute_norm_stats.py` → `train.py` → `zmq_policy_server.py` → `lerobot-robot-client --backend=pi05_zmq`를 따른다. 추론 `--task`는 `robot.yaml`의 `task_prompt`와 같아야 한다.
+  5. `third_party/lerobot`의 카메라 변경을 되돌리고 `rby1_resfit/robot/camera_stamps.py`로 옮긴다(`docs/02` §10).
+  6. 실장비 녹화에서 `--robot.*` 안전 한계 옵션은 받지 않는다(`docs/08` §7).
+- 주의: 모의 녹화와 테스트도 기본으로 업로드하므로 `--dataset.push_to_hub=false`를 붙인다.
+- 기록: `lerobot_version`은 실제로 불러온 LeRobot 소스의 `pyproject.toml` 버전을 쓴다(env.sh의 0.6.2). 설치된 wheel 버전(0.7.0 등)이 아니다.
+
 ## 2. 미결 질문
 
 | # | 질문 | 담당 | 기한 | 관련 |

@@ -184,3 +184,25 @@
 - [ ] H-02·H-03·H-04 결정(12/16 π0.5 변환·학습 전, 사용자)
 - [ ] UPC 설치본 lerobot_record.py에서 `stamp_repo_id`와 `finally`의 `finalize()` 확인(파일럿 P0)
 - [ ] 파일럿 녹화 → `merge_sessions` → `pilot_report --port`로 safety.yaml 값 계산 → 승인 → dry
+
+## 2026-12-17 (목) — 87개 평가, 공식 LeRobot 경로로 정리(ADR-051)
+
+### 한 일
+- `feature/recording-review-fixes`(9b2920c), HF `soominb/vlarl_real`(rev 4c3771a, 87개, 79,599프레임), 학습 패키지 `vlarl87-a100`을 코드 수정 없이 평가했다. 구조·정합성 87/87 통과, 엄격 QA는 30개만 채택(56개 주기 탈락, EP 34 `q` 중단).
+- review-fixes를 9b2920c로 fast-forward한 뒤 공식 LeRobot과 같게 고쳤다.
+  - 녹화: 래퍼의 Hub 기본값과 `hub_sessions.py`·`--stage.hub_layout` 삭제. 업로드는 `lerobot_record.record()`의 `push_to_hub`(기본 true, private None). JSON `dataset_root`는 폴더 이름만. `lerobot_version`은 실제로 불러온 소스의 버전.
+  - 실장비 녹화에서 `--robot.*` 안전 한계 옵션 거부(docs/08 §7).
+  - `merge_sessions --push_to_hub`, provenance는 폴더 이름.
+  - QA·`pilot_report`: 주기 기준은 `timing_warning`(채택 유지). `q` 중단 시연은 `edit_stage_meta`로 판정하면 `outcome_source=manual`로 채택.
+  - `third_party/lerobot` `camera_realsense.py`를 원본으로 되돌리고 `rby1_resfit/robot/camera_stamps.py`로 옮김(`HoldRby1`에만 적용). converter 변경과 함께 `docs/02` §10에 기록.
+  - 테스트·e2e: 기본 업로드 반영, 실제 녹화 테스트에 `--dataset.push_to_hub=false`. 사용자 선택으로 **테스트는 실행하지 않았다**(정적 컴파일만).
+- 문서: `recording_options.md`, README 두 개, `docs/05`, `docs/06`(추론 `--task`는 `robot.yaml` `task_prompt`).
+
+### 결정
+- ADR-051.
+
+### 다음 할 일
+- [ ] EP 34 영상 확인 후 `edit_stage_meta --success true|false`(GPU 서버 작업 사본)
+- [ ] UPC에서 `./rby1-record --mock … --dataset.push_to_hub=false`로 1개 확인(사용자)
+- [ ] GPU 서버: 학습 패키지의 87개 전용 예외 없이 `qa_episodes` → 변환 → norm stats → train(smoke 먼저)
+- [ ] 단위 테스트·verify.sh(사용자 허가 시)

@@ -214,7 +214,8 @@ def item1(work: Work, c: Checks) -> None:
                        f"lerobot 버전용으로 임시 dist-info({shim.name}/)를 둔다. UPC 설치본에는 필요 없다")
     argv = [PY, "-m", "rby1_resfit.data.record_with_stages", "--stage.mode=align_only", "--mock", "--play_sounds=false",
             "--dataset.repo_id=local/resfit_mock_e2e", f"--dataset.root={raw}",
-            "--dataset.num_episodes=1", "--dataset.episode_time_s=8", "--dataset.reset_time_s=1"]
+            "--dataset.num_episodes=1", "--dataset.episode_time_s=8", "--dataset.reset_time_s=1",
+            "--dataset.push_to_hub=false"]
     for session in (1, 2):
         code, out = pty_run(argv, env, marker=r"Recording episode \d+", key=b"1", delay=7.0, timeout=180)
         c.need(f"mock 녹화 세션 {session}(record_with_stages, 같은 인자, 키 1로 성공 표시) 종료 코드 0", code == 0,
@@ -223,7 +224,7 @@ def item1(work: Work, c: Checks) -> None:
     stamped = [json.loads((s / "resfit_meta/episodes/episode_000000.json").read_text())
                for s in sessions]
     c.need("같은 인자 두 번 → 날짜·시간이 붙은 별도 폴더 2개, 별도 기록도 각 폴더를 따름(lerobot stamp_repo_id 형식)",
-           len(sessions) == 2 and not raw.exists() and [m["dataset_root"] for m in stamped] == [str(s) for s in sessions],
+           len(sessions) == 2 and not raw.exists() and [m["dataset_root"] for m in stamped] == [s.name for s in sessions],
            [s.name for s in raw.parent.iterdir()])
 
     raw = base / "merged/resfit_mock_e2e"
@@ -233,7 +234,7 @@ def item1(work: Work, c: Checks) -> None:
     c.need("merge_sessions(LeRobot merge_datasets): 세션 순서대로 에피소드 2개, 모두 success·mock=true·align_only",
            len(metas) == 2 and all(m["outcome"] == "success" and m["mock"] is True and m["demo_type"] == "align_only"
                                    for m in metas)
-           and [(m["episode_index"], m["source_dataset_root"]) for m in metas] == list(enumerate(map(str, sessions))),
+           and [(m["episode_index"], m["source_dataset_root"]) for m in metas] == [(i, s.name) for i, s in enumerate(sessions)],
            [(m["num_frames"], m["outcome"]) for m in metas])
 
     qa = run([PY, "-m", "rby1_resfit.data.qa_episodes", "--source", raw], expect=1)
@@ -248,7 +249,7 @@ def item1(work: Work, c: Checks) -> None:
     copy_meta = copy / "resfit_meta"
     for path in sorted((copy_meta / "episodes").glob("episode_*.json")):
         meta = json.loads(path.read_text())
-        meta.update(mock=False, robot_model="m", robot_version="1.2", repo_id=PILOT, dataset_root=str(copy),
+        meta.update(mock=False, robot_model="m", robot_version="1.2", repo_id=PILOT, dataset_root=copy.name,
                     e2e_relabeled_from_mock=True)
         path.write_text(json.dumps(meta, ensure_ascii=False, indent=2))
         run([PY, "-m", "rby1_resfit.data.edit_stage_meta", "--meta-dir", copy_meta, "--episode", meta["episode_index"],

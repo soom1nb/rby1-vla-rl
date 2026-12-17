@@ -177,3 +177,4 @@ position 모드는 접촉해도 순응하지 않는다. 목표 위치가 막힌 
 | 2026-12-15 | `safety.yaml` `stages` 하한 | 하한 없음 → dry 30 s, base_only 10회, zero 10회 미만이면 시작 거부(`STAGE_FLOORS`) | 현재 값을 최소로 고정(ADR-047) | 사용자(Step 4 결정) |
 | 2026-12-15 | `safety.yaml` `reset.teleop_step_rad` 신설 | 리더암 스텝 검사에 `limits.step` 사용 → 별도 값(7+7). null([결정 필요]), `limits.step`이 상한 | 첫 비교가 측정 관절값이라 측정 잡음을 넣은 값이 필요하다(ADR-047) | 사용자(Step 4 결정). 값은 미승인 |
 | 2026-12-15 | `safety.yaml` `full_task` 신설 | 전체 작업 박스·max_steps가 정렬 구간 값과 같음 → 별도 값. null이면 full 단계 시작 거부 | 값은 `pilot_report --port`의 8번 항목이 시연에서 계산한다(ADR-047) | 사용자(Step 4 결정). 값은 미승인 |
+| 2026-12-17 | 실장비 녹화 `--robot.*` 안전 한계 옵션 | 명령행으로 변경 가능 → `--real`에서 거부(이름에 limit, stiffness, damping, impedance, min_time, ramp가 들어간 `robot.*` 필드). `--mock`은 허용 | `Rby1Config`의 속도·가속·토크·강성 한계를 녹화 중 바꾸지 못하게 한다. 값 자체는 바꾸지 않았다(ADR-051) | 사용자(2026-12-17 수정 지시). 제거 가능한 추가 기능 |

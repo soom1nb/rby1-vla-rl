@@ -68,16 +68,16 @@
 | `--dataset.num_episodes` | 기본 50개다. 이어 녹화 시 추가할 개수를 뜻한다. |
 | `--dataset.episode_time_s`, `--dataset.reset_time_s` | 녹화와 리셋 각각 60초다. 길게 찍으려면 두 옵션을 늘린다. |
 | `--dataset.fps` | 기본 30 Hz다. 지정한 양의 정수로 녹화하고 JSON과 NPZ에도 같은 시간 기준을 쓴다. |
-| `--dataset.push_to_hub` | 기본 `false`다. `true`면 HF에 세션별 저장소를 만들고 최상위에 LeRobot 데이터와 `resfit_meta/`를 올린다. 이전 보관 방식은 `--stage.hub_layout=sessions`다. |
-| `--dataset.private` | 기본 `true`다. 공개 업로드를 허용하려면 `false`를 지정한다. |
+| `--dataset.push_to_hub` | LeRobot 기본 `true`다. 녹화가 끝나면 `LeRobotDataset.push_to_hub`가 시각이 붙은 ID의 HF 저장소에 데이터셋 폴더(`resfit_meta/` 포함)를 올린다. 로컬에만 두려면 `false`다. |
+| `--dataset.private` | LeRobot 기본 미지정이다. HF 계정 기본값을 따르므로 개인 계정은 공개다. 비공개는 `true`다. |
 | `--play_sounds` | 기본 `true`다. 음성 안내를 끄려면 `false`를 지정한다. |
-| `--dataset.no_stamp` | 기본은 새 세션 폴더에 날짜와 시간을 붙인다. `true`면 입력한 경로 그대로 쓴다. |
+| `--dataset.no_stamp` | LeRobot처럼 새 녹화의 ID와 폴더에 날짜와 시간을 붙인다. `true`면 입력한 이름 그대로 쓴다. |
 
 예전처럼 `$HOME/datasets` 아래에 저장하려면 매번 같은 `--dataset.root="$HOME/datasets/vlarl"`을 붙인다.
 
-- `record_with_stages.py`가 생략한 기본값을 채우고 LeRobot의 `RecordConfig`로 한 번 해석한다. 동일한 설정을 녹화 루프와 별도 기록에 전달한다. `--robot.address`, `--robot.cameras` 등 명령행 설정은 YAML보다 우선한다.
+- `record_with_stages.py`는 로봇·텔레옵·카메라·지시문처럼 LeRobot이 모르는 프로젝트 값만 채우고 LeRobot의 `RecordConfig`로 한 번 해석한다. 나머지 기본값과 세션 시각, HF 업로드는 `lerobot_record.record()`가 그대로 처리한다. `--real`에서는 `--robot.*` 안전 한계 옵션(속도·가속·토크·강성·감쇠·임피던스·최소 시간·램프)을 거부한다(docs/08 §7). 동일한 설정을 녹화 루프와 별도 기록에 전달한다. `--robot.address`, `--robot.cameras` 등 명령행 설정은 YAML보다 우선한다.
 - 프로젝트 학습용 시연은 30 Hz, 카메라 3개, 두 팔과 그리퍼, 정해진 작업 순서와 지시문을 사용한다. 다른 설정으로 녹화한 데이터의 학습 가능 여부는 §6의 검수 결과로 확인한다.
-- 새 세션은 기본적으로 `--dataset.root`에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 생략하면 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`가 된다. JSON과 NPZ는 `<세션 폴더>/resfit_meta/`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 검수와 병합에 쓰는 JSON의 `repo_id`는 그대로 유지한다. 기본 HF 저장소명에는 로컬과 같은 시각을 한 번 붙인다.
+- 새 녹화는 LeRobot `DatasetRecordConfig.stamp_repo_id`로 ID에 `_YYYYMMDD_HHMMSS`가 한 번 붙는다. 폴더는 `$HF_LEROBOT_HOME/<repo_id>_YYYYMMDD_HHMMSS`이고, `--dataset.root`를 주면 그 끝에 같은 시각을 붙인다. HF 저장소 이름도 같다. JSON과 NPZ는 `<세션 폴더>/resfit_meta/`에 저장한다. 처음 나오는 `[stage] dataset=… meta=…`에서 실제 경로를 확인한다. 검수와 병합에 쓰는 JSON의 `repo_id`는 시각 없는 녹화 ID로 유지하고, `dataset_root`에는 폴더 이름만 남긴다. 이어 녹화는 시각이 붙은 ID와 `--resume=true`를 쓴다.
 - **이어 녹화**: 특정 세션에 더 녹화하려면 `--resume=true`와 함께 그 세션 폴더(날짜 포함)를 `--dataset.root`로 준다. 이때는 날짜를 붙이지 않는다. 같은 세션에서 작업 문장은 바꿀 수 있다. FPS나 데이터 구조가 달라지면 새 세션을 만든다.
 - 녹화 프로세스 안에서 아래 함수를 감싸고 종료 시 원래 함수를 복구한다. 래퍼는 기존 UPC 플러그인과의 호환을 위해 전송 전에 플러그인과 동일한 관절·그리퍼 제한을 적용한다. LeRobot `action`에는 이 목표 명령을 저장한다. 실제 관절 위치는 `observation.state`와 별도 기록에서 확인한다.
 
@@ -139,14 +139,14 @@
 | `pilot_report.json` | §7 분석 결과 |
 
 - `outcome`은 미판정 `unreviewed`, 성공 `success`, 실패 `failure`, 시간 초과 `timeout`, 중단 `aborted` 중 하나다. 성공을 명시한 경우에만 `success=true`로 저장한다.
-- 마지막 에피소드도 영상으로 확인한 뒤 `python -m rby1_resfit.data.edit_stage_meta --meta-dir <dir> --episode N --outcome success`로 확정할 수 있다. 전체 시연의 경계 수정은 `--align-start-frame F`, 메모는 `--note "내용"`을 쓴다. 시간 초과와 중단은 성공으로 변경할 수 없다.
+- 마지막 에피소드도 영상으로 확인한 뒤 `python -m rby1_resfit.data.edit_stage_meta --meta-dir <dir> --episode N --success true`로 확정할 수 있다. 전체 시연의 경계 수정은 `--align-start-frame F`, 메모는 `--note "내용"`을 쓴다. 판정 전에 `q`로 세션을 끝내 `aborted`가 된 시연도 영상으로 완전 체결을 확인했으면 같은 명령으로 판정을 남긴다. 이때 `outcome_source=manual`이 기록되고 검수는 이 판정을 따른다. 시간 초과는 변경할 수 없다.
 
 ## 5. 품질 검수 (그날 수집분은 그날 검수)
 
 | 검사 | 기준 | 처리 |
 |---|---|---|
 | 프레임 정합 | JSON `num_frames` = npz 길이 = 데이터셋 에피소드 길이 | 다르면 그 에피소드 제외 후 원인 조사 |
-| 실측 fps | `pilot_report` 1번: 중앙 fps ≥ 29.5, 1.5배 간격 초과 프레임 < 1% | 벗어나면 재녹화 |
+| 실측 fps | `pilot_report` 1번: 중앙 fps ≥ 29.5, 1.5배 간격 초과 프레임 < 1% | 벗어나면 `qa_episodes`가 채택한 에피소드에 `timing_warning`을 남긴다(제외하지 않음). 영상의 끊김을 확인하고 반복되면 UPC 부하를 점검한다 |
 | 정렬 시작 | 전체 모드 에피소드는 모두 `align_start_frame`이 있다 | 없으면 영상을 보고 `edit_stage_meta --align-start-frame`(source=manual) 또는 제외 |
 | 영상 | 검은 프레임이나 정지 프레임이 없다. 왼손 손목 카메라에 커넥터가 보인다 | 재녹화 |
 | 그리퍼 | 핸드투핸드 구간에서 `left_gripper_0` 닫힘, `right_gripper_0` 열림이 분명하다 | g_close/g_open 분포 추정에 사용 |
@@ -162,7 +162,7 @@ GPU 서버에서 `~/rb`로 이동한 뒤 실행한다. 이 PC에서 작업할 �
 **세션 합치기**: 녹화 세션마다 폴더가 따로 생기므로(§3-1) 먼저 하나로 합친다. 이후 검수, 지시문 통일, 변환, RL 사전 계산(`precompute_base_actions --root`)은 합친 폴더 하나에 한 번씩 실행한다. `merge_sessions`는 v3 데이터를 LeRobot 공식 병합 함수 `merge_datasets`(`third_party/lerobot/src/lerobot/datasets/dataset_tools.py:271`)로 합친다. 이 함수는 `lerobot-edit-dataset --operation.type merge`가 쓰는 것과 같다(`scripts/lerobot_edit_dataset.py:487-529`). 별도 기록(JSON·NPZ)도 같은 순서로 번호를 다시 매겨 `<출력>/resfit_meta`에 복사한다.
 - LeRobot이 필요하다. 저장소 루트에서 `source ./env.sh`를 먼저 실행하면 저장소의 LeRobot 0.6.2(`third_party/lerobot`)를 쓴다.
 - 에피소드 번호는 `--sources`에 적은 순서를 따른다. 아래 glob은 날짜순이다. 날짜 꼬리가 정확히 `_8자리_6자리`인 폴더만 고르므로 `_resfit_meta` 폴더는 섞이지 않는다. 날짜 없는 예전 폴더도 `--sources`에 넣을 수 있다.
-- 병합본의 JSON에는 처음 수집한 `source_repo_id`, `source_dataset_root`, `source_episode_index`를 남긴다. JSON 또는 NPZ가 없는 에피소드는 `missing_sidecars`에 표시되며 검수에서 제외된다. 이미 있는 출력 경로는 덮어쓰지 않는다.
+- 병합본의 JSON에는 처음 수집한 `source_repo_id`, `source_dataset_root`(폴더 이름), `source_episode_index`를 남긴다. `--push_to_hub 소유자/이름`을 붙이면 병합본을 LeRobot `push_to_hub`로 올린다(`lerobot-edit-dataset … --push_to_hub true`와 같은 함수). HF에 있는 세션은 먼저 `hf download <ID> --repo-type dataset --local-dir <폴더>`로 받아 `--sources`에 넣는다. JSON 또는 NPZ가 없는 에피소드는 `missing_sidecars`에 표시되며 검수에서 제외된다. 이미 있는 출력 경로는 덮어쓰지 않는다.
 - **예전 ID가 다른 세션**은 아래처럼 목적을 명시한다. 두 폴더가 실제로 같은 조건의 파일럿인 경우만 이 예시를 사용한다. 예비 판과 최종 판, 파일럿과 본 수집은 분리한다. 사용자 지정 ID만으로는 판의 종류를 알 수 없다. 표준 파일럿과 본 수집 ID는 서로 섞거나 바꿀 수 없다.
 
 ```bash
@@ -200,7 +200,7 @@ python -m third_party.lerobot_conversion.convert_v3_to_v2 \
   --source "$raw" --destination "$HF_LEROBOT_HOME/local/rby1_connector_insertion_v21"
 ```
 
-- `qa_episodes`는 왼손 삽입, Model M 1.2, 실제 녹화, 명시적 성공, 유효한 정렬 구간과 다음 관측을 확인한다. 16개 관절·그리퍼 순서와 카메라 3개를 검사한다. Parquet과 별도 JSON·NPZ의 길이, 시간, 14개 관절 위치와 실제 프레임 간격을 대조한다. 기존 기본 성공 표시만 있는 기록과 모의·실패·중단·시간 초과·미판정 시연은 제외한다.
+- `qa_episodes`는 왼손 삽입, Model M 1.2, 실제 녹화, 명시적 성공, 유효한 정렬 구간과 다음 관측을 확인한다. 16개 관절·그리퍼 순서와 카메라 3개를 검사한다. Parquet과 별도 JSON·NPZ의 길이, 시간, 14개 관절 위치를 대조한다. 실제 프레임 간격은 기준(중앙 ≥ 29.5 Hz, 1.5배 간격 < 1%)을 벗어나면 `timing_warning`으로만 남긴다. UPC 녹화 루프는 29.4~29.6 Hz라 엄격 기준이면 정상 시연 대부분이 빠진다(ADR-051). 기존 기본 성공 표시만 있는 기록과 모의·실패·중단·시간 초과·미판정 시연은 제외한다. 중단 시연은 `edit_stage_meta`로 판정한 경우만 채택한다.
 - 출력의 `accepted_ids`와 `excluded`를 §5의 영상 검수 결과와 대조한다. 영상 내용과 체결 성공 판정은 작업자가 확인한다. 채택 0건, 파일 불일치로 변환 중단, 검수 결과 불일치 시 학습을 진행하지 않는다.
 - 변환기도 검수를 다시 수행한다. 원본 v3와 별도 기록은 그대로 보존한다. 새 v2.1 폴더에 연속된 에피소드·프레임 번호, 개별 영상과 선택된 시연의 통계를 쓴다. 영상은 PyAV로 정확한 프레임을 잘라 H.264 CRF 0으로 저장하므로 여유 공간을 확인한다.
 - **지시문 통일(ADR-042)**: 별도 JSON의 `task`가 `task_prompt`이거나 `legacy_task_prompts` 중 하나면 받는다. 그 밖의 지시문은 제외 사유 `task prompt is neither ...`로 제외한다. 옛 지시문 에피소드는 `edit_stage_meta --task-order final|legacy`로 실제 동작 순서를 기록해야 하고, `final`만 받는다(ADR-044). 검수 출력과 `resfit_selection.json`의 `episodes`에 에피소드마다 상태, 녹화 지시문, `task_order`, 지시문 처리, 제외 사유가 남는다. 받은 시연은 검수 결과에서 `task`를 최종 지시문으로 바꾸고 원래 값을 `recorded_task`에 둔다. 그래서 변환기의 `meta/tasks.jsonl`·`episodes.jsonl`과 RL 사전 계산은 최종 지시문을 쓰고, `meta/resfit_selection.json`의 `recorded_tasks`(원래 지시문별 개수)에 원래 지시문이 남는다. 원본 v3와 별도 JSON은 바꾸지 않는다.

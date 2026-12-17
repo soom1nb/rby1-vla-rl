@@ -18,7 +18,7 @@ import numpy as np
 import yaml
 
 from .session_paths import session_meta_dir
-from .validate_samples import validate_samples, validate_timing
+from .validate_samples import timing_warning, validate_samples
 
 CAMERAS = tuple(f"observation.images.{name}" for name in ("front", "left", "right"))
 JOINTS = [f"{arm}_arm_{i}" for arm in ("right", "left") for i in range(7)] + [
@@ -63,8 +63,11 @@ def validate_episode(meta: dict, *, require_success: bool = True) -> None:
     if require_success and (meta.get("outcome") != "success" or meta.get("success") is not True):
         raise ValueError("no explicitly confirmed success")
     events = meta.get("keys")
+    # A stop key (q) aborts the episode unless its outcome was later set from the video (edit_stage_meta).
+    reviewed = meta.get("outcome_source") == "manual"
     if not isinstance(events, list) or any(
-        not isinstance(e, dict) or not isinstance(e.get("key"), str) or e["key"] == "q" for e in events
+        not isinstance(e, dict) or not isinstance(e.get("key"), str) or (e["key"] == "q" and not reviewed)
+        for e in events
     ):
         raise ValueError("missing/invalid key log or aborted")
     for key in ("episode_index", "num_frames", "align_start_frame"):
@@ -212,13 +215,15 @@ def review_episodes(root: str | Path, *, meta_dir: str | Path | None = None) -> 
             frames = read_frames(root, rec)
             with np.load(folder / torque_file, allow_pickle=False) as z:
                 validate_samples(meta, z)
-                validate_timing(meta, z)
+                warning = timing_warning(meta, z)
                 arms = np.r_[z["right_arm_idx"], z["left_arm_idx"]]
                 state = np.asarray(frames["observation.state"].to_pylist())
                 if not np.allclose(z["position"][:, arms], state[:, :14], rtol=0, atol=1e-6):
                     raise ValueError("recorded arm positions do not match sidecar")
             review.approved.append(dict(meta, task=final, recorded_task=recorded))
             entry.update(status="accepted", prompt="final" if recorded == final else "unified to task_prompt")
+            if warning:
+                entry["timing_warning"] = warning
         except (OSError, ValueError, KeyError, TypeError, BadZipFile, EOFError) as exc:
             review.excluded[i] = entry["reason"] = str(exc)
     return review

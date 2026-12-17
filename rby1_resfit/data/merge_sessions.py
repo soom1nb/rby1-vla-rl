@@ -2,6 +2,7 @@
 precompute run once over every session (docs/05 §6).
 
 python -m rby1_resfit.data.merge_sessions --sources DIR [DIR ...] --output NEW [--repo-id local/rby1_connector_pilot]
+    [--push_to_hub OWNER/NAME]
 
 For different recording IDs, explicitly select a single pilot or production split.
 Only combine sessions recorded on the same setup for the same purpose.
@@ -10,8 +11,11 @@ Accept both DIR/resfit_meta and older DIR_resfit_meta directories.
 The v3 data goes through LeRobot's own merge (lerobot.datasets.dataset_tools.merge_datasets, the function behind
 `lerobot-edit-dataset --operation.type merge`, lerobot/scripts/lerobot_edit_dataset.py:487-529), which numbers
 episodes in --sources order. NEW/resfit_meta holds copies of the sidecars renumbered the same way: episode_index,
-torque_file and dataset_root follow NEW, and source_dataset_root/source_episode_index keep the recording. A missing
-sidecar stays missing, so QA still excludes that episode. Nothing under --sources or their sidecars changes.
+torque_file and dataset_root (folder name) follow NEW, and source_dataset_root/source_episode_index keep the
+recording. A missing sidecar stays missing, so QA still excludes that episode. Nothing under --sources changes.
+--push_to_hub uploads NEW like `lerobot-edit-dataset ... --push_to_hub true` (LeRobotDataset.push_to_hub), with
+resfit_meta/ inside. Sessions on the Hub are downloaded first, e.g. `hf download OWNER/NAME --repo-type dataset
+--local-dir DIR`.
 """
 
 from __future__ import annotations
@@ -83,11 +87,14 @@ def merge(sources: list[Path], output: Path, *, repo_id: str | None = None) -> d
                     shutil.copy2(torque, meta_copy / f"torque/episode_{new:06d}.npz")
                 if old in metas:
                     meta = dict(metas[old], episode_index=new, torque_file=f"torque/episode_{new:06d}.npz")
-                    meta.setdefault("source_dataset_root", meta.get("dataset_root", str(source)))
+                    # Folder names only: resfit_meta/ is uploaded with the dataset.
+                    meta["source_dataset_root"] = Path(
+                        meta.get("source_dataset_root") or meta.get("dataset_root") or source
+                    ).name
                     meta.setdefault("source_episode_index", old)
                     meta.setdefault("source_repo_id", meta["repo_id"])
                     meta["repo_id"] = repo_id
-                    meta["dataset_root"] = str(output)
+                    meta["dataset_root"] = output.name
                     text = json.dumps(meta, indent=2, ensure_ascii=False) + "\n"
                     (meta_copy / f"episodes/episode_{new:06d}.json").write_text(text)
                 new += 1
@@ -101,8 +108,16 @@ def main() -> None:
     ap.add_argument("--sources", type=Path, nargs="+", required=True)
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--repo-id", "--dataset.repo_id", dest="repo_id", choices=CONNECTOR_REPOS)
+    ap.add_argument("--push_to_hub", metavar="OWNER/NAME", help="Upload the merged dataset with LeRobot's push_to_hub")
     args = ap.parse_args()
-    print(json.dumps(merge(args.sources, args.output, repo_id=args.repo_id), ensure_ascii=False, indent=2))
+    result = merge(args.sources, args.output, repo_id=args.repo_id)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.push_to_hub:
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+        # As lerobot_edit_dataset.handle_merge: the Hub ID only names the upload destination.
+        LeRobotDataset(args.push_to_hub, root=result["output"]).push_to_hub()
+        print(f"[merge] https://huggingface.co/datasets/{args.push_to_hub}")
 
 
 if __name__ == "__main__":

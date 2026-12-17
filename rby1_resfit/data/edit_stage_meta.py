@@ -5,6 +5,8 @@ python -m rby1_resfit.data.edit_stage_meta (--source SESSION | --meta-dir DIR) -
 
 --task-order records which hand order an episode recorded with a legacy prompt
 followed. QA unifies the prompt of final-order episodes and excludes the rest (ADR-044).
+An episode ended with the stop key (q, recorded as aborted) can be labelled after its video
+has been reviewed; the label is marked outcome_source=manual. Timed-out episodes stay as they are.
 """
 
 from __future__ import annotations
@@ -50,8 +52,11 @@ def main() -> None:
     if args.success is not None:
         outcome = "success" if args.success == "true" else "failure"
     if outcome is not None:
-        if meta.get("outcome") in ("timeout", "aborted") or any(k.get("key") == "q" for k in meta["keys"]):
-            raise SystemExit("cannot relabel a timed-out or aborted recording")
+        if meta.get("outcome") == "timeout":
+            raise SystemExit("cannot relabel a timed-out recording")
+        if meta.get("outcome") == "aborted" or any(k.get("key") == "q" for k in meta["keys"]):
+            print("[edit] 중단 키(q)로 끝난 에피소드다. 영상으로 확인한 판정만 기록한다", flush=True)
+        meta["outcome_source"] = "manual"
         if outcome == "success":
             a = meta.get("align_start_frame")
             if type(a) is not int or not 0 <= a < meta["num_frames"] - 1:
@@ -72,6 +77,7 @@ def main() -> None:
                     "success",
                     "note",
                     "task_order",
+                    "outcome_source",
                 )
             },
             ensure_ascii=False,

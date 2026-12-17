@@ -23,9 +23,9 @@ python -c "import lerobot_robot_rby1 as rb; print(rb.__file__)"
 
 ## 2. 파일럿과 시연 수집
 
-1. [수집 안내 §7](../docs/05_data_collection.md)에 따라 `./rby1-record --mock --dataset.repo_id=local/resfit_mock --dataset.num_episodes=1`로 확인한다. 실장비의 카메라 시리얼은 `configs/robot.yaml`에서 관리한다. `--real`은 기존 `--stage.mock=false --stage.confirm_real=true`와 같다. 이때는 실제 로봇이 움직인다.
+1. [수집 안내 §7](../docs/05_data_collection.md)에 따라 `./rby1-record --mock --dataset.repo_id=local/resfit_mock --dataset.num_episodes=1 --dataset.push_to_hub=false`로 확인한다. 실장비의 카메라 시리얼은 `configs/robot.yaml`에서 관리한다. `--real`은 기존 `--stage.mock=false --stage.confirm_real=true`와 같다. 이때는 실제 로봇이 움직인다.
 2. `Recording episode`가 나오면 전체 시연을 시작한다. 포트 앞 정밀 정렬 시작은 `a`, 완전 체결은 `1`, 실패는 `0`이다. 실장비 정렬 전용 시연은 `a`부터 프레임을 저장한다. `→`는 판정 없이 구간을 끝내고 `←`는 저장 전 시연을 버린다. `q`로 세션을 종료한다. [녹화 키](../docs/recording_keys.md)를 참조한다.
-3. [검수·변환 §6, 파일럿 §8](../docs/05_data_collection.md)을 따른다. [HF를 통해 세션을 받을 때](../docs/recording_options.md#hugging-face-hub-업로드)는 `hub_sessions download`를 쓴다. 한 세션은 바로 검수할 수 있다. 같은 조건으로 수집한 여러 세션은 `rby1_resfit.data.merge_sessions`로 합친다. 원본 v3와 별도 JSON·NPZ를 보관한다. 실제 성공 시연 중 검수 통과분만 새 v2.1에 저장하고 `meta/resfit_selection.json`에 출처를 남긴다.
+3. [검수·변환 §6, 파일럿 §8](../docs/05_data_collection.md)을 따른다. 녹화가 끝나면 LeRobot `push_to_hub`가 세션을 HF에 올린다. [GPU 서버에서 받을 때](../docs/recording_options.md#hugging-face-hub-업로드와-다운로드)는 `hf download <ID> --repo-type dataset --local-dir <폴더>`를 쓴다. 한 세션은 바로 검수할 수 있다. 같은 조건으로 수집한 여러 세션은 `rby1_resfit.data.merge_sessions`로 합친다. 원본 v3와 별도 JSON·NPZ를 보관한다. 실제 성공 시연 중 검수 통과분만 새 v2.1에 저장하고 `meta/resfit_selection.json`에 출처를 남긴다.
 4. [π0.5 학습·서빙](../docs/06_pi05_finetune_eval.md)에 따라 파일럿과 본 학습을 분리한다. 전체 작업 시연의 앞부분도 π0.5 학습에 사용한다. 이후 RL에는 원본 v3의 정렬 이후 구간만 사용한다.
 
 ## 3. 오프라인 RL 버퍼 만들기

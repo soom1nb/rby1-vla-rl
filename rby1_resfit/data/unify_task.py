@@ -91,8 +91,7 @@ def unify(source: Path, output: Path, meta_dir: Path | None = None, *, confirm_c
         meta_copy = root / RESFIT_META
         shutil.copytree(source, root, copy_function=_link, ignore=shutil.ignore_patterns(RESFIT_META))
         shutil.copytree(folder, meta_copy)  # real copies: later sidecar edits never reach the source
-        # The old archive/root checksums describe the source, not the new task metadata.
-        # hub_sessions.upload_session generates a fresh manifest when publishing.
+        # Checksum manifests of earlier Hub uploads (session.json) describe the source, not the new task metadata.
         for manifest in (root / "session.json", meta_copy / "session.json"):
             manifest.unlink(missing_ok=True)
         (root / "meta/tasks.parquet").unlink(missing_ok=True)

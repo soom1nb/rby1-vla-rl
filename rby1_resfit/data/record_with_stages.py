@@ -1,22 +1,20 @@
-"""RB-Y1 LeRobot recording with stage keys and torque/current sidecars.
+"""lerobot-record for RB-Y1 with stage keys and torque/current sidecars.
 
-  ./rby1-record --mock --dataset.repo_id=local/mock --dataset.num_episodes=1
-  ./rby1-record --real --dataset.repo_id=local/rby1_connector_pilot --dataset.num_episodes=4
-  ./rby1-record --real --dataset.repo_id=NAME/SET --resume=true --dataset.root=SESSION
+  ./rby1-record --mock --dataset.repo_id=NAME/mock --dataset.num_episodes=1 --dataset.push_to_hub=false
+  ./rby1-record --real --dataset.repo_id=NAME/SET --dataset.num_episodes=50
+  ./rby1-record --real --dataset.repo_id=NAME/SET_YYYYMMDD_HHMMSS --resume=true
 
+Options, defaults, the session tag and the Hub upload are LeRobot's own (lerobot_record.py):
+a new recording becomes NAME/SET_YYYYMMDD_HHMMSS (unless --dataset.no_stamp=true), is stored in
+$HF_LEROBOT_HOME/NAME/SET_YYYYMMDD_HHMMSS (or --dataset.root with the same tag) and is pushed to
+that Hub dataset when it ends (--dataset.push_to_hub=true by default, --dataset.private as LeRobot).
+resfit_meta/ (stage JSON and robot NPZ) sits inside the dataset folder, so LeRobot's push and
+download carry it. Resume with the tagged ID, as with lerobot-record.
 --real activates the robot and grippers. Configure rby1_resfit/configs/robot.yaml first.
 --mock never connects to hardware. Old --stage.mock / --stage.confirm_real flags still work.
 --stage.mode=full (default) or align_only. --stage.config=FILE overrides the YAML path.
-Explicit LeRobot options override defaults, e.g. --dataset.fps=15 --dataset.single_task="test".
-New sessions append _YYYYMMDD_HHMMSS to the folder unless --dataset.no_stamp=true.
-One session folder contains data/, meta/, videos/ and resfit_meta/ (stage JSON and robot NPZ).
---dataset.push_to_hub=true publishes one LeRobot dataset per recording at ORG/NAME_YYYYMMDD_HHMMSS.
---dataset.no_stamp=true uses the exact ID. --stage.hub_layout=sessions selects the older archive layout.
-Includes resfit_meta/ with local paths and free-form notes removed. Private by default.
---dataset.private=false explicitly allows public upload. No upload unless requested.
-Defaults include --dataset.num_episodes=50 --dataset.fps=30 --dataset.push_to_hub=false
---dataset.episode_time_s=60 --dataset.reset_time_s=60 --display_data=false --play_sounds=true.
-See docs/recording_options.md for available options, resume and Hub behavior.
+robot.yaml supplies --robot.type, --teleop.type, --robot.address, --robot.cameras and
+--dataset.single_task when they are omitted. See docs/recording_options.md.
 """
 
 from __future__ import annotations
@@ -25,11 +23,10 @@ import importlib.metadata
 import json
 import math
 import re
-import shlex
 import subprocess
 import sys
+import tomllib
 from contextlib import ExitStack
-from copy import copy
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -42,7 +39,10 @@ from rby1_resfit.data.stage_recorder import HELP, StageRecorder
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "robot.yaml"
 
 
-STAGE_KEYS = {"mode", "config", "meta_dir", "cameras", "mock", "confirm_real", "hub_layout"}
+STAGE_KEYS = {"mode", "config", "meta_dir", "cameras", "mock", "confirm_real"}
+# Speed, torque and stiffness limits of the robot plugin are safety parameters (docs/08 §7).
+# A real recording uses robot.yaml / plugin defaults, never a one-off CLI value.
+SAFETY_FIELD = re.compile(r"robot\.\w*(limit|stiffness|damping|impedance|min_time|ramp)\w*(\.\w+)*")
 # Forward individual LeRobot fields. Its typed RecordConfig parser checks the
 # selected robot/teleop plugin and rejects unknown fields and abbreviations.
 # Do not accept a second config file or a whole object overriding the CLI.
@@ -172,17 +172,19 @@ def recording_cameras(cfg: dict, mock: bool) -> str:
 
 
 def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
-    """Fill omissions only. Compatibility with training is decided by QA, not by recording."""
+    """Fill project values LeRobot cannot know. Other defaults are LeRobot's; QA decides training use."""
     mode = stage.setdefault("mode", "full")
     if mode not in ("full", "align_only"):
         sys.exit("[stage] --stage.mode=full 또는 --stage.mode=align_only 가 필요하다")
-    if stage.setdefault("hub_layout", "root") not in ("root", "sessions"):
-        sys.exit("[stage] --stage.hub_layout=root 또는 sessions를 지정한다")
     if stage.get("mock") not in ("true", "false"):
         sys.exit("[stage] 장비 선택이 필요하다. 실장비는 --real, 모의 녹화는 --mock")
     mock = stage["mock"] == "true"
     if stage.get("confirm_real", "false") != ("false" if mock else "true"):
         sys.exit("[stage] 실장비 녹화에만 --stage.confirm_real=true 가 필요하다")
+    if not mock:
+        blocked = [a.split("=", 1)[0] for a in args if SAFETY_FIELD.fullmatch(a[2:].split("=", 1)[0])]
+        if blocked:
+            sys.exit(f"[stage] 실장비 녹화에서 안전 한계 옵션은 바꿀 수 없다(docs/08 §7): {blocked}")
 
     def default(key: str, value: Any) -> None:
         if arg_value(args, f"--{key}") is None:
@@ -192,9 +194,6 @@ def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
     default("teleop.type", cfg.get("teleop", {}).get("type", "rby1_leader_arm"))
     default("dataset.single_task", cfg["task_prompt"])
     default("dataset.fps", cfg["dataset"].get("fps", 30))
-    default("dataset.push_to_hub", "false")
-    default("dataset.private", "true")
-    default("play_sounds", "true")
 
     for key in (
         "resume", "play_sounds", "display_data", "dataset.streaming_encoding",
@@ -237,21 +236,17 @@ def validate_options(stage: dict, args: list[str], cfg: dict) -> bool:
 STAMP = re.compile(r"_\d{8}_\d{6}$")
 
 
-def session_suffix(dataset: Any) -> str:
-    """Use LeRobot's timestamp on a copy without resetting the user's encoder options."""
-    stamped = copy(dataset)
-    stamped.stamp_repo_id()
-    return stamped.repo_id[len(dataset.repo_id) :]
+def lerobot_version() -> str:
+    """Version of the LeRobot sources actually imported. env.sh puts third_party/lerobot/src ahead of
+    any installed wheel, whose package metadata (lerobot.__version__) would otherwise be reported."""
+    import lerobot
 
-
-def hub_destination(repo_id: str, layout: str, stamp: str, root: Path, resume: bool, no_stamp: bool) -> str:
-    """Keep the original recording ID for QA, and reuse the local timestamp on the Hub."""
-    if layout == "sessions" or no_stamp:
-        return repo_id
-    if resume:
-        match = STAMP.search(root.name)
-        stamp = match[0] if match and not repo_id.endswith(match[0]) else ""
-    return repo_id + stamp
+    project = Path(lerobot.__file__).resolve().parents[2] / "pyproject.toml"
+    if project.is_file():
+        info = tomllib.loads(project.read_text()).get("project", {})
+        if info.get("name") == "lerobot" and info.get("version"):
+            return info["version"]
+    return importlib.metadata.version("lerobot")
 
 
 def validate_destination(
@@ -501,22 +496,24 @@ def main(argv: list[str] | None = None) -> None:
     except (DecodingError, ValueError) as exc:
         sys.exit(f"[stage] {exc}")
     dataset = record.dataset
-    repo_id = dataset.repo_id
+    typed_id = dataset.repo_id
     robot_type = record.robot.type
     if mock and robot_type != "rby1":
         sys.exit("[stage] 선택한 로봇의 모의 어댑터가 없다. 실장비 연결 없이 중단한다")
     resume = record.resume
-    stamp = "" if resume else session_suffix(dataset)
-    root = Path(dataset.root or HF_LEROBOT_HOME / repo_id).expanduser().resolve()
-    if mock and STAMP.sub("", root.name) in {cfg["dataset"][k].split("/")[-1] for k in ("repo_id", "pilot_repo_id")}:
+    # LeRobot's own session tag, exactly as lerobot_record.record() applies it on creation (not on resume).
+    if not resume:
+        dataset.stamp_repo_id()
+    stamp = dataset.repo_id[len(typed_id) :]
+    dataset.no_stamp = True  # record() calls stamp_repo_id() again; the ID above is final
+    # resfit_meta keeps the recording name without the tag, so sessions of one recording stay mergeable.
+    repo_id = STAMP.sub("", typed_id)
+    # Default folder as LeRobot (HF_LEROBOT_HOME/<tagged ID>); an explicit --dataset.root gets the same tag.
+    prefix = Path(dataset.root).expanduser().resolve() if dataset.root else (HF_LEROBOT_HOME / typed_id).resolve()
+    if mock and STAMP.sub("", prefix.name) in {cfg["dataset"][k].split("/")[-1] for k in ("repo_id", "pilot_repo_id")}:
         sys.exit("[stage] 모의 녹화는 별도 경로를 사용해야 한다")
-    prefix = root
     root = prefix.with_name(prefix.name + stamp)
-    # Stamp only once. Local metadata retains the input ID to keep sessions mergeable.
-    layout = stage["hub_layout"]
-    hub_id = hub_destination(repo_id, layout, stamp, root, resume, dataset.no_stamp)
     dataset.root = root
-    dataset.no_stamp = True
     meta_dir = session_meta_dir(root) if resume else root / RESFIT_META
     if stage.get("meta_dir"):
         custom = Path(stage["meta_dir"]).expanduser().resolve()
@@ -541,8 +538,8 @@ def main(argv: list[str] | None = None) -> None:
             "repo_id": repo_id,
             "robot_type": robot_type,
             "teleop_type": record.teleop.type,
-            "dataset_root": str(root),
-            "lerobot_version": importlib.metadata.version("lerobot"),
+            "dataset_root": root.name,  # folder name only: resfit_meta/ is uploaded with the dataset
+            "lerobot_version": lerobot_version(),
             "rb_git_rev": _git_rev(Path(__file__).resolve().parents[2]),
             "mock": mock,
         },
@@ -555,7 +552,7 @@ def main(argv: list[str] | None = None) -> None:
             listener = RecordingKeys(recorder)
             listener.start()
             stack.callback(listener.stop)
-        print(f"[stage] mode={mode} mock={mock} lerobot={importlib.metadata.version('lerobot')}")
+        print(f"[stage] mode={mode} mock={mock} lerobot={lerobot_version()}")
         print(f"[stage] dataset={root}  meta={meta_dir}")
         print(f"[stage] fps={dataset.fps} task={dataset.single_task}")
         if record.play_sounds:
@@ -570,27 +567,9 @@ def main(argv: list[str] | None = None) -> None:
 
             stack.enter_context(patch.object(lr, "log_say", log_say))
         if dataset.push_to_hub:
-            from rby1_resfit.data.hub_sessions import upload_session
-
-            # Keep LeRobot's shutdown order: finalize, disconnect, then upload if non-empty.
-            def push_session(self: Any, *, tags: list[str] | None, private: bool) -> None:
-                try:
-                    upload_session(root, hub_id, meta_dir=meta_dir, private=private, tags=tags, layout=layout)
-                except Exception:
-                    retry = [
-                        "python", "-m", "rby1_resfit.data.hub_sessions", "upload",
-                        "--repo-id", hub_id, "--source", str(root), "--meta-dir", str(meta_dir),
-                        "--layout", layout,
-                    ]
-                    if not private:
-                        retry.append("--public")
-                    print(f"[hub] 업로드 실패. 로컬 원본 유지. 재시도 명령\n{shlex.join(retry)}", file=sys.stderr)
-                    raise
-
-            stack.enter_context(patch.object(lr.LeRobotDataset, "push_to_hub", push_session))
-            visibility = "비공개" if dataset.private else "공개 허용"
-            destination = f"{hub_id}/sessions/{root.name}/" if layout == "sessions" else hub_id
-            print(f"[stage] HF 업로드 예정 {destination} (resfit_meta 포함, {visibility})")
+            visibility = {True: "비공개", False: "공개"}.get(dataset.private, "HF 계정 기본값(개인 계정은 공개)")
+            print(f"[stage] 녹화가 끝나면 LeRobot push_to_hub로 {dataset.repo_id}에 올린다 "
+                  f"(resfit_meta/ 포함, {visibility}). 올리지 않으려면 --dataset.push_to_hub=false")
         project_task = yaml.safe_load(DEFAULT_CONFIG.read_text())["task_prompt"]
         if robot_type != "rby1" or dataset.fps != 30 or dataset.single_task != project_task:
             print("[stage] 프로젝트 기본 설정과 다르다. 녹화 후 학습용 검수를 별도로 확인한다")
