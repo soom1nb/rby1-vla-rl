@@ -4,7 +4,7 @@
   ./rby1-record --real --dataset.repo_id=local/rby1_connector_pilot --dataset.num_episodes=4
   ./rby1-record --real --dataset.repo_id=NAME/SET --resume=true --dataset.root=SESSION
 
---real activates the robot and grippers. Configure robot.local.yaml first.
+--real activates the robot and grippers. Configure rby1_resfit/configs/robot.yaml first.
 --mock never connects to hardware. Old --stage.mock / --stage.confirm_real flags still work.
 --stage.mode=full (default) or align_only. --stage.config=FILE overrides the YAML path.
 Explicit LeRobot options override defaults, e.g. --dataset.fps=15 --dataset.single_task="test".
@@ -123,20 +123,12 @@ def cameras_arg(cfg: dict, allow_placeholder: bool) -> str:
 
 
 def load_config(stage: dict, args: list[str]) -> dict:
-    """Load project defaults without requiring device-specific YAML for CLI cameras."""
-    base = yaml.safe_load(DEFAULT_CONFIG.read_text())
-    rby1 = arg_value(args, "--robot.type") in (None, "rby1")
-    need_local = (
-        stage.get("mock") == "false" and rby1
-        and arg_value(args, "--robot.cameras") is None
-        and stage.get("cameras", "config") == "config"
-    )
-    local = DEFAULT_CONFIG.with_name("robot.local.yaml")
-    use_local = need_local or (rby1 and stage.get("mock") == "false" and local.is_file())
-    default = local if use_local else DEFAULT_CONFIG
-    path = Path(stage.get("config", default)).expanduser()
+    """Use robot.yaml for both modes. Only --stage.config selects an overlay."""
+    path = Path(stage.get("config", DEFAULT_CONFIG)).expanduser().resolve()
+    print(f"[stage] config={path}", flush=True)
     if not path.is_file():
-        sys.exit(f"[stage] 설정 파일이 없다: {path}. 카메라 설정: python -m rby1_resfit.tools.setup_cameras")
+        sys.exit(f"[stage] 설정 파일이 없다: {path}")
+    base = yaml.safe_load(DEFAULT_CONFIG.read_text())
     if path == DEFAULT_CONFIG:
         return base
     config = yaml.safe_load(path.read_text())
@@ -171,7 +163,8 @@ def recording_cameras(cfg: dict, mock: bool) -> str:
             serial = str(camera.get("serial_number_or_name", "")).strip()
             placeholder = mock and serial == f"<{name.upper()}_SERIAL>"
             if not serial or serial in serials or (not placeholder and (serial.startswith("<") or not serial.strip("0"))):
-                sys.exit(f"[stage] {name} 카메라 시리얼 누락, 형식 오류 또는 중복")
+                sys.exit(f"[stage] {name} 카메라 시리얼 누락, 형식 오류 또는 중복. "
+                         "위 config 경로의 cameras 설정을 확인하세요.")
             serials.add(serial)
             camera["serial_number_or_name"] = serial
         cameras[name] = camera

@@ -27,7 +27,7 @@ UPC에서 `hf auth login`으로 로그인한 뒤 `hf auth whoami`로 계정을 �
 ./rby1-record --mock --dataset.repo_id=local/resfit_mock --dataset.num_episodes=1 --dataset.episode_time_s=10
 ```
 
-**실장비 녹화**는 로봇과 그리퍼가 움직인다. UPC에 `rby1_resfit/configs/robot.local.yaml`이 없다면 `source ./env.sh` 후 `python -m rby1_resfit.tools.setup_cameras`로 카메라 3대를 설정한다. 기존 파일이 있다면 연결된 장치와 일치하는지 확인한다.
+**실장비 녹화**는 로봇과 그리퍼가 움직인다. 실장비와 모의 녹화 모두 기본으로 `rby1_resfit/configs/robot.yaml`을 읽는다. UPC의 이 파일에 카메라 시리얼 3개가 이미 설정돼 있으면 그대로 사용한다. 처음에는 `source ./env.sh` 후 `python -m rby1_resfit.tools.setup_cameras`로 시리얼만 설정할 수 있다. [이전 설정에서 시리얼 옮기기](docs/recording_options.md#카메라-설정)를 참고한다. 장비별 시리얼은 Git에 커밋하지 않는다.
 
 ```bash
 ./rby1-record --real --dataset.repo_id=local/rby1_connector_pilot --dataset.num_episodes=4 --dataset.episode_time_s=120

@@ -73,7 +73,7 @@ python -m rby1_resfit.rl.learner_service --run ~/rb_runs/<run> --demos ~/rb_runs
 R="python -m rby1_resfit.executor.robot_run"
 $R mock --run ~/rb_runs/mock          # 로봇 미접속. 이 코드 버전으로 한 번. dry를 연다. 다시 돌리면 뒤 단계 통과가 취소된다
 C="--run $HOME/rb_runs/<run> --calibration calib/port.npz --init $HOME/rb_runs/<run>/init.pt --checkpoint-id <id>
-   --pi05-host <옆PC IP> --config rby1_resfit/configs/robot.local.yaml --real"
+   --pi05-host <옆PC IP> --config rby1_resfit/configs/robot.yaml --real"
 S="--catalogue $HOME/rb_runs/<run>/train_starts.json --start-tolerance <m> <rad> <rad> <grip>"   # train·eval은 선택
 $R dry $C
 $R base_only $C

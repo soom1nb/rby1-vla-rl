@@ -20,6 +20,7 @@ from rby1_resfit.data import edit_stage_meta
 from rby1_resfit.data import record_with_stages as stages
 from rby1_resfit.data.stage_recorder import STATE_FIELDS, StageRecorder
 from rby1_resfit.data.validate_samples import validate_samples
+from rby1_resfit.tools import setup_cameras
 from rby1_resfit.tools.pilot_report import ee_speed, force
 
 
@@ -134,6 +135,64 @@ class StartupTests(unittest.TestCase):
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 stages.main(base + ["--dataset.push_to_hu=true"])
             self.assertEqual(record.call_count, 2)
+
+    def test_real_and_mock_read_robot_yaml_even_with_a_stale_local_file(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "robot.yaml"
+            for i, name in enumerate(("front", "left", "right")):
+                self.cfg["cameras"][name]["serial"] = str(123456 + i)
+            path.write_text(yaml.safe_dump(self.cfg))
+            with patch.object(stages, "DEFAULT_CONFIG", path):
+                for mode in ("--real", "--mock"):
+                    stage, args = stages.split_args([mode, "--dataset.repo_id=team/trial"])
+                    self.assertEqual(stages.load_config(stage, args), self.cfg)
+                    local = path.with_name("robot.local.yaml")
+                    local.write_text("invalid: [")
+                    cfg = stages.load_config(stage, args)
+                    self.assertEqual(cfg, self.cfg)
+                    stages.validate_options(stage, args, cfg)
+                    cameras = json.loads(stages.arg_value(args, "--robot.cameras"))
+                    self.assertEqual(cameras["front"]["serial_number_or_name"], "123456")
+                    with self.assertRaises(SystemExit):
+                        stages.load_config({"config": str(path.with_name("missing.yaml"))}, [])
+                    local.unlink()
+
+    def test_setup_cameras_updates_only_serials_and_preserves_old_file(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "robot.yaml"
+            before = stages.DEFAULT_CONFIG.read_text() + "\n# keep me\ninitial_pose: [1, 2, 3]\n"
+            path.write_text(before)
+            local = path.with_name("robot.local.yaml")
+            serials = {"front": "00123", "left": "00456", "right": "00789"}
+            previous = {"cameras": {k: {"serial": v} for k, v in serials.items()}, "task_prompt": "stale"}
+            local.write_text(yaml.safe_dump(previous))
+            with (
+                patch.object(setup_cameras, "DEFAULT_CONFIG", path),
+                patch.object(sys, "argv", ["setup_cameras", "--from-config", str(local)]),
+            ):
+                setup_cameras.main()
+            expected = yaml.safe_load(before)
+            for k, v in serials.items():
+                expected["cameras"][k]["serial"] = v
+            self.assertEqual(yaml.safe_load(path.read_text()), expected)
+            self.assertIn("# keep me", path.read_text())
+            self.assertEqual(yaml.safe_load(local.read_text()), previous)
+
+    def test_camera_setup_validates_before_writing_robot_yaml(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "robot.yaml"
+            original = stages.DEFAULT_CONFIG.read_bytes()
+            path.write_bytes(original)
+            serials = {"front": "00123", "left": "00456", "right": "00789"}
+            with patch.object(setup_cameras, "DEFAULT_CONFIG", path):
+                with self.assertRaises(ValueError):
+                    setup_cameras.save_mapping(path, serials, ["00123"])
+                with self.assertRaises(SystemExit):
+                    setup_cameras.save_mapping(path, dict(serials, right="00123"), serials.values())
+                self.assertEqual(path.read_bytes(), original)
+                setup_cameras.save_mapping(path, serials, serials.values())
+                self.assertEqual(yaml.safe_load(path.read_text())["cameras"]["left"]["serial"], "00456")
+                self.assertFalse(path.with_name("robot.local.yaml").exists())
 
     def test_real_cli_overrides_without_a_local_yaml_require_no_connection_to_parse(self):
         with TemporaryDirectory() as tmp:
@@ -256,6 +315,8 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(stages.arg_value(args, "--dataset.single_task"), "custom prompt")
 
     def test_yaml_serial_and_explicit_live_opt_in(self):
+        for name, camera in self.cfg["cameras"].items():
+            camera["serial"] = f"<{name.upper()}_SERIAL>"
         stage, args = stages.split_args(self.valid)
         self.assertTrue(stages.validate_options(stage, args, self.cfg))
         self.assertIn("--robot.cameras=", args[-1])

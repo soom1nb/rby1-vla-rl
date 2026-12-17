@@ -18,9 +18,22 @@ conda activate lerobot
 ./rby1-record --mock --dataset.repo_id=local/resfit_mock --dataset.num_episodes=1 --dataset.episode_time_s=10
 ```
 
+### 카메라 설정
+
+실장비와 모의 녹화 모두 `rby1_resfit/configs/robot.yaml`을 기본으로 쓴다. 시작 로그의 `[stage] config=...`에서 선택한 경로를 확인한다. 기존 `robot.local.yaml`이 옆에 있어도 자동으로 읽지 않는다. 다른 파일은 `--stage.config=경로`로 지정한다. 개별 명령행 인자가 YAML보다 우선한다.
+
+UPC의 `robot.yaml`에 실제 시리얼이 이미 있으면 아래 단계는 생략한다. 시리얼이 이전 파일에만 있으면 저장소 루트에서 한 번 옮긴다.
+
+```bash
+source ./env.sh
+python -m rby1_resfit.tools.setup_cameras --from-config rby1_resfit/configs/robot.local.yaml
+```
+
+이 명령은 장비에 연결하지 않고 `front`, `left`, `right`의 시리얼만 기본 파일에 반영한다. 주소, 지시문, 초기 자세 등 다른 값은 그대로 둔다. 처음 설정할 때는 `--from-config`를 생략해 연결된 카메라의 시리얼을 위치별로 입력한다. `robot.yaml`은 Git 추적 파일이므로 시리얼을 커밋하지 않는다. 이 파일의 업데이트를 받기 전에는 UPC 설정을 별도로 백업한다.
+
 ### 전체 시연 녹화
 
-실장비에서는 로봇과 그리퍼가 움직인다. 카메라를 설정한 `rby1_resfit/configs/robot.local.yaml`과 키를 입력할 수 있는 터미널이 필요하다. 아래는 기존에 사용한 100개, 녹화와 리셋 각 10,000초 상한을 유지한 예시다.
+실장비에서는 로봇과 그리퍼가 움직인다. 카메라를 설정한 `rby1_resfit/configs/robot.yaml`과 키를 입력할 수 있는 터미널이 필요하다. 아래는 기존에 사용한 100개, 녹화와 리셋 각 10,000초 상한을 유지한 예시다.
 
 ```bash
 ./rby1-record --real \
@@ -154,7 +167,7 @@ python -m rby1_resfit.data.hub_sessions download \
 
 | 인자 | 기본값 또는 선택지 | 의미 |
 |---|---|---|
-| `--stage.config` | 실장비 `robot.local.yaml`, 모의 `robot.yaml` | 기본 위치는 `rby1_resfit/configs/`다. 다른 YAML 파일을 지정할 수 있다. |
+| `--stage.config` | `rby1_resfit/configs/robot.yaml` | 실장비와 모의 녹화가 같은 기본 파일을 쓴다. 다른 YAML 파일을 직접 지정할 수 있다. |
 | `--stage.hub_layout` | `root` | 새 녹화별 저장소를 만든다. `sessions`는 기존 저장소의 세션 하위 폴더에 올린다. |
 | `--stage.meta_dir` | `<실제 세션 폴더>/resfit_meta` | 판정·정렬 JSON과 토크·전류 NPZ를 저장한다. 외부 경로를 지정하면 새 세션에는 데이터 폴더와 같은 시각 접미사를 붙인다. |
 | `--stage.cameras` | `config` | `cli`를 쓸 때는 `--robot.cameras`도 지정한다. 일반적으로 `--robot.cameras`만 입력하면 된다. |

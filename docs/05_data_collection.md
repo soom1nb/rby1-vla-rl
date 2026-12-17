@@ -22,7 +22,7 @@
 | 프로젝트 경로 | 개발 PC는 클론한 폴더, UPC 예시는 `~/rby1-vla-rl`, 서버 예시는 `~/rb` | ADR-025 |
 | 데이터 경로 | `export HF_LEROBOT_HOME=$HOME/.cache/huggingface/lerobot`(lerobot 기본값을 명시). 녹화 세션마다 `--dataset.root` 이름 뒤에 날짜·시간이 붙는다. 본 데이터셋은 `$HF_LEROBOT_HOME/local/rby1_connector_insertion_YYYYMMDD_HHMMSS`, 파일럿은 `.../local/rby1_connector_pilot_YYYYMMDD_HHMMSS`다(§3-1). 검수 전에 세션을 하나로 합친다(§6) | lerobot 0.5.1 `utils/constants.py:66-67`, `third_party/lerobot/src/lerobot/configs/dataset.py:78-89` |
 
-- UPC에서 `python -m rby1_resfit.tools.setup_cameras`로 `rby1_resfit/configs/robot.local.yaml`을 만든다. 장비 설정은 Git에 포함하지 않는다. 래퍼가 이 값으로 `--robot.cameras`를 만든다. 비어 있으면 시작을 거부한다.
+- UPC에서 `rby1_resfit/configs/robot.yaml`에 시리얼 3개를 입력하거나 `python -m rby1_resfit.tools.setup_cameras`로 설정한다. 래퍼가 이 값으로 `--robot.cameras`를 만든다. 실장비에서는 자리표시자를 거부한다. 이 파일은 Git이 추적하므로 장비별 시리얼은 커밋하지 않는다.
 
 ## 1. 작업 환경 고정 (12/14)
 
@@ -62,7 +62,7 @@
 
 | 옵션 | 생략한 경우 |
 |---|---|
-| `--stage.config` | 실장비는 `rby1_resfit/configs/robot.local.yaml`, 모의는 `robot.yaml`을 쓴다. 주소와 카메라는 설정에서 가져온다. |
+| `--stage.config` | 실장비와 모의 모두 `rby1_resfit/configs/robot.yaml`이 기본이다. 명시한 파일과 개별 명령행 인자가 우선한다. |
 | `--stage.mode` | 전체 시연 `full`이다. 정렬 전용은 `--stage.mode=align_only`를 붙인다. |
 | `--dataset.single_task` | 최종 지시문을 쓴다. 로컬 파일에서 등록된 옛 지시문을 발견하면 안내 후 이번 녹화에만 최종 문장을 쓴다. `--dataset.single_task="작업 문장"`을 지정하면 해당 문장을 그대로 사용한다. |
 | `--dataset.num_episodes` | 기본 50개다. 이어 녹화 시 추가할 개수를 뜻한다. |
@@ -332,12 +332,13 @@ WANDB_MODE=disabled uv run scripts/train.py "$cfg" --exp-name=pilot_v1
 
 `UPC`와 `GPU` 환경변수에 각 PC의 SSH 별칭을 지정한다. 명령을 실행하는 PC에 `~/rb` 경로가 없으면 실제 저장소에서 실행한다. 아래 예시는 대상 PC의 저장소를 `~/rb`로 가정한다. 기존 변경분이 있으면 먼저 별도 보존하고 동기화 전에 `rsync`의 `--dry-run`으로 전송 범위를 확인한다.
 
-**개발 PC에서 UPC로 수집 코드를 전송하는 경우** 기존 로컬 변경을 먼저 확인한다. 같은 커밋을 UPC에서 체크아웃한 경우 아래 전송은 생략한다. Git에 추적되는 파일만 전송하며 장비별 `robot.local.yaml`은 UPC에 유지한다.
+**개발 PC에서 UPC로 수집 코드를 전송하는 경우** 기존 로컬 변경을 먼저 확인한다. 같은 커밋을 UPC에서 체크아웃한 경우 아래 전송은 생략한다. UPC의 `robot.yaml`을 덮어쓰지 않도록 전송에서 제외한다. 첫 설치 시 UPC에서 저장소를 클론하고, 이후 기본 설정이 바뀌면 UPC의 시리얼을 보존하면서 변경 사항을 반영한다.
 
 ```bash
 set -eu
 ssh "$UPC" 'mkdir -p ~/rby1-vla-rl ~/rb_logs'
-git ls-files -z -- env.sh rby1-record rby1_resfit rby1-lerobot third_party/lerobot third_party/lerobot_conversion |
+git ls-files -z -- env.sh rby1-record rby1_resfit rby1-lerobot third_party/lerobot third_party/lerobot_conversion \
+  ':(exclude)rby1_resfit/configs/robot.yaml' |
   rsync -av --from0 --files-from=- ./ "$UPC:~/rby1-vla-rl/"
 ```
 
