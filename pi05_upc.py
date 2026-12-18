@@ -1,6 +1,7 @@
 """Run the RB-Y1 LeRobot pi05_zmq client on the UPC, using the recording configuration."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 
@@ -16,11 +17,43 @@ def parse_args(argv=None):
     parser.add_argument("port", type=int, nargs="?", default=5555)
     parser.add_argument("--config", type=Path, default=Path("rby1_resfit/configs/robot.yaml"))
     parser.add_argument("--robot.address", dest="address", help="녹화 때 사용한 RB-Y1 주소")
+    parser.add_argument(
+        "--move-to-ready",
+        nargs="?",
+        const="local",
+        metavar="POSE_ID",
+        help="연결 시 UPC의 config_rby1.py 준비 자세로 한 번 이동. ID를 주면 각도 일치 여부도 확인",
+    )
     parser.add_argument("--real", action="store_true", required=True, help="실기 연결 및 정책 제어 시작")
     args = parser.parse_args(argv)
     if args.step < 1 or not 1 <= args.port <= 65535:
         parser.error("체크포인트 번호와 포트를 확인하세요.")
     return args
+
+
+def enable_ready_pose(robot, expected):
+    """Check the same body/head targets that Rby1.connect() will use."""
+    import numpy as np
+    from lerobot_robot_rby1 import config_rby1
+
+    body, _, _, head = config_rby1.ready_pose_for_version(robot.version)
+    if np.shape(body) != (20,) or np.shape(head) != (2,):
+        raise SystemExit("준비 자세는 몸통 6축, 오른팔 7축, 왼팔 7축, 머리 2축이어야 합니다.")
+    degrees = np.rad2deg(np.concatenate((body, head)))
+    if not np.isfinite(degrees).all():
+        raise SystemExit("준비 자세에 유효하지 않은 각도가 있습니다.")
+    # Use a stable fingerprint so an operator can pin a pose without publishing
+    # the UPC's local joint angles or modifying the recording plugin.
+    values = ",".join(f"{v:.6f}" for v in degrees)
+    pose_id = hashlib.sha256(values.encode("ascii")).hexdigest()[:16]
+    print(f"준비 자세 {pose_id}  {config_rby1.__file__}", flush=True)
+    print(
+        f"각도(°) 몸통 {degrees[:6]} 오른팔 {degrees[6:13]} 왼팔 {degrees[13:20]} 머리 {degrees[20:]}",
+        flush=True,
+    )
+    if expected not in ("local", pose_id):
+        raise SystemExit("지정한 준비 자세와 UPC 각도가 다릅니다. 실기 연결 전에 중단합니다.")
+    robot.move_to_ready_on_connect = True
 
 
 def main(argv=None):
@@ -64,6 +97,8 @@ def main(argv=None):
     if settings.get("insert_hand") != "left" or settings.get("task_prompt") != task:
         raise SystemExit("왼손 삽입 설정과 학습 때의 task_prompt를 확인하세요.")
     robot = rby1_config(settings, mock=False)
+    if args.move_to_ready is not None:
+        enable_ready_pose(robot, args.move_to_ready)
     cfg = RobotClientConfig(
         robot=robot,
         task=task,
@@ -80,7 +115,13 @@ def main(argv=None):
     print(f"서버 확인 완료  {cfg.server_address}  {checkpoint}", flush=True)
     check_live_devices(robot)
     print(f"RB-Y1  {robot.address}  설정  {args.config.resolve()}\n{task}", flush=True)
-    print("실기 제어 시작. 서보가 켜지고 그리퍼가 호밍한 뒤 첫 예측부터 실행합니다.", flush=True)
+    if robot.move_to_ready_on_connect:
+        print(
+            "그리퍼 호밍 후 몸통·양팔·머리를 준비 자세로 이동합니다. 이동 성공 후 추론을 시작합니다.",
+            flush=True,
+        )
+    else:
+        print("실기 제어 시작. 서보가 켜지고 그리퍼가 호밍한 뒤 첫 예측부터 실행합니다.", flush=True)
     # This is the entry point of lerobot-robot-client. Leave its ZMQ transport,
     # observation loop, action queue, control loop and shutdown intact.
     async_client(cfg)
