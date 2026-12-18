@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -24,7 +25,9 @@ def parse_args(argv=None):
         metavar="POSE_ID",
         help="연결 시 UPC의 config_rby1.py 준비 자세로 한 번 이동. ID를 주면 각도 일치 여부도 확인",
     )
-    parser.add_argument("--real", action="store_true", required=True, help="실기 연결 및 정책 제어 시작")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--real", action="store_true", help="실기 연결 및 위치 제어 시작")
+    mode.add_argument("--check-control", action="store_true", help="로봇·서버 연결 없이 제어 설정만 표시")
     args = parser.parse_args(argv)
     if args.step < 1 or not 1 <= args.port <= 65535:
         parser.error("체크포인트 번호와 포트를 확인하세요.")
@@ -56,12 +59,34 @@ def enable_ready_pose(robot, expected):
     robot.move_to_ready_on_connect = True
 
 
+def position_config(settings, *, offline):
+    from lerobot_robot_rby1 import config_rby1
+    from rby1_resfit.robot.hold_rby1 import rby1_config
+
+    defaults = rby1_config(settings, mock=offline)
+    print(f"[RB-Y1] {config_rby1.__file__}", flush=True)
+    print(f"[defaults] action_mode={defaults.action_mode} use_impedance={defaults.use_impedance}", flush=True)
+    # Joint space alone does not select the controller. Pin both switches on
+    # this client only, without changing the recording plugin's defaults.
+    robot = replace(defaults, action_mode="joint", use_impedance=False)
+    require_position(robot)
+    print(
+        f"[control] POSITION action_mode={robot.action_mode} use_impedance={robot.use_impedance}", flush=True
+    )
+    return robot
+
+
+def require_position(robot):
+    if robot.action_mode != "joint" or robot.use_impedance is not False:
+        raise SystemExit("양팔 관절 위치 제어 설정이 아닙니다. 실기 연결 전에 중단합니다.")
+
+
 def main(argv=None):
     args = parse_args(argv)
     if not args.config.is_file():
         raise SystemExit(f"UPC 녹화 저장소 루트에서 설정 경로를 확인하세요. {args.config}")
     settings = yaml.safe_load(args.config.read_text())
-    if settings.get("executor", {}).get("allow_real") is not True:
+    if args.real and settings.get("executor", {}).get("allow_real") is not True:
         raise SystemExit(f"실기 미허용. 현장 승인 및 {args.config}의 executor.allow_real을 확인하세요.")
 
     if __name__ == "__main__":
@@ -85,20 +110,23 @@ def main(argv=None):
             path.mkdir(parents=True, exist_ok=True)
             os.environ[name] = str(path)
 
+    if args.address is not None:
+        settings["robot"]["address"] = args.address
+    robot = position_config(settings, offline=args.check_control)
+    if args.move_to_ready is not None:
+        enable_ready_pose(robot, args.move_to_ready)
+    if args.check_control:
+        print("설정 확인 완료. 로봇과 추론 서버에 연결하지 않았습니다.")
+        return
+
     from lerobot_async_inference.robot_client import RobotClientConfig, async_client
     from rby1_resfit.data.qa_episodes import task_prompts
     from rby1_resfit.data.record_with_stages import check_live_devices
     from rby1_resfit.executor.pi05_client import Pi05
-    from rby1_resfit.robot.hold_rby1 import rby1_config
 
-    if args.address is not None:
-        settings["robot"]["address"] = args.address
     task = task_prompts()[0]
     if settings.get("insert_hand") != "left" or settings.get("task_prompt") != task:
         raise SystemExit("왼손 삽입 설정과 학습 때의 task_prompt를 확인하세요.")
-    robot = rby1_config(settings, mock=False)
-    if args.move_to_ready is not None:
-        enable_ready_pose(robot, args.move_to_ready)
     cfg = RobotClientConfig(
         robot=robot,
         task=task,
@@ -114,6 +142,7 @@ def main(argv=None):
     Pi05(args.host, args.port, timeout_ms=5000, checkpoint_id=checkpoint).ping()
     print(f"서버 확인 완료  {cfg.server_address}  {checkpoint}", flush=True)
     check_live_devices(robot)
+    require_position(cfg.robot)
     print(f"RB-Y1  {robot.address}  설정  {args.config.resolve()}\n{task}", flush=True)
     if robot.move_to_ready_on_connect:
         print(
